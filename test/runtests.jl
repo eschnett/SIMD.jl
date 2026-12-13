@@ -140,8 +140,12 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test Tuple(op(V8I32(v8i32), V8I32(v8i32b))) === map(op, v8i32, v8i32b)
         end
 
-        global vifelsebool(x,y,z) = vifelse(x>=typeof(x)(0),y,z)
-        for op in (vifelsebool, muladd)
+        @static if VERSION >= v"1.8"
+            global ifelsebool(x,y,z) = ifelse(x>=zero(x),y,z)
+        else
+            global ifelsebool(x,y,z) = vifelse(x>=zero(x),y,z)
+        end
+        for op in (ifelsebool, muladd)
             @test Tuple(op(V8I32(v8i32), V8I32(v8i32b), V8I32(v8i32c))) ===
                 map(op, v8i32, v8i32b, v8i32c)
         end
@@ -292,7 +296,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V4F64(v4f64)^2) === v4f64.^2
         @test Tuple(V4F64(v4f64)^3) === v4f64.^3
 
-        for op in (fma, vifelsebool, muladd)
+        for op in (fma, ifelsebool, muladd)
             @test Tuple(op(V4F64(v4f64), V4F64(v4f64b), V4F64(v4f64c))) ===
                 map(op, v4f64, v4f64b, v4f64c)
         end
@@ -304,6 +308,26 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         # See: https://github.com/eschnett/SIMD.jl/pull/43
         ir = llvm_ir(^, (V4F64(v4f64), Int32(2)))
         @test occursin("@llvm.powi.v4f64", ir)
+
+        #tests for eps implementation
+        @test eps(V4F64) === V4F64(eps(Float64))
+        for v in (
+                V4F64((1, -1000, 100000, -1000000000)),
+                V4F64((0.0, prevfloat(1.0), 1.0, nextfloat(1.0))),
+                V4F64((-1.5, prevfloat(1.5), 1.5, nextfloat(1.5)))
+            )
+            ev = eps(v)
+            for i in 1:4
+                @test ev[i] === eps(v[i])
+            end
+        end
+        #Sanity check
+        let v1 = V4F64((prevfloat(1.0, 2), prevfloat(1.0), 1.0, nextfloat(1.0))),
+                v2 = V4F64((prevfloat(1.5, 2), prevfloat(1.5), 1.5, nextfloat(1.5)))
+            @test v1 + eps(v1) === V4F64((prevfloat(1.0), 1.0, nextfloat(1.0), nextfloat(1.0,2)))
+            @test v2 + eps(v2) === V4F64((prevfloat(1.5), 1.5, nextfloat(1.5), nextfloat(1.5,2)))
+        end
+
     end
 
     @testset "Type promotion" begin
@@ -490,6 +514,14 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
         a = Vec{8, Int32}(0)
         @test all((@fastmath a + a) == a)
+
+        # `gt_fast` and `ge_fast` exist only in Julia >= 1.10
+        for (op, fast_name) in ((>, :gt_fast), (>=, :ge_fast), (!=, :ne_fast))
+            isdefined(Base.FastMath, fast_name) || continue
+            fast_op = getfield(Base.FastMath, fast_name)
+            @test Tuple(fast_op(v, 2.0)) === map(x -> op(x, 2.0), Tuple(v))
+        end
+        @test occursin("fcmp fast une", llvm_ir((x, y) -> @fastmath(x != y), (v, v)))
     end
 
     @testset "Gather and scatter function" begin
@@ -837,6 +869,36 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 end
             end
         end
+
+        let a = zeros(Float32,8), M = zeros(Float64,8,2)
+
+            a[Vec{4,Int}((8,4,3,1))] = 1
+            @test a == Float32[1, 0, 1, 1, 0, 0, 0, 1]
+
+            a[VecRange{4}(5)] = 2
+            @test a == Float32[1, 0, 1, 1, 2, 2, 2, 2]
+
+            M[Vec{4,Int}((8,4,3,1)), 2] = 1
+            @test M == Float64[0 1
+                               0 0
+                               0 1
+                               0 1
+                               0 0
+                               0 0
+                               0 0
+                               0 1]
+
+            M[VecRange{4}(5), 2] = 2
+            @test M == Float64[0 1
+                               0 0
+                               0 1
+                               0 1
+                               0 2
+                               0 2
+                               0 2
+                               0 2]
+        end
+
     end
 
     @testset "Real-world examples" begin
@@ -1102,6 +1164,14 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         v = Vec(1.0, 2.0, 3.0, 4.0)
         v2 = eval(Meta.parse(repr(v)))
         @test v === v2
+    end
+
+    @testset "no methods on generic comparison fallbacks" begin
+        # Base defines these in terms of `<`, `<=` and `==`. Adding `Vec` methods
+        # would invalidate all code calling them with abstract argument types.
+        for f in (>, >=, !=)
+            @test !any(m -> m.module === SIMD, methods(f))
+        end
     end
 
 if parse(Bool, get(ENV, "TEST_OPENCL", "true"))

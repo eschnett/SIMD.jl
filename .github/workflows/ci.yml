@@ -23,30 +23,39 @@ jobs:
       matrix:
         # See <https://julialang-s3.julialang.org/bin/versions.json> for available Julia versions
         include:
+          # "pre" is the latest prerelease (alpha, beta or release candidate)
+          - arch: "x64"
+            os: "ubuntu-24.04"
+            version: "pre"
+            test-opencl: false
           - arch: "x64"
             os: "macOS-15-intel"
-            version: "1.12"
+            version: "1.13"
             test-opencl: true
           - arch: "x64"
             os: "ubuntu-24.04"
-            version: "1.12"
+            version: "1.13"
             test-opencl: true
           - arch: "x64"
             os: "windows-2025"
-            version: "1.12"
+            version: "1.13"
             test-opencl: false
           - arch: "arm64"
             os: "macOS-26"
-            version: "1.12"
+            version: "1.13"
             test-opencl: true
           - arch: "arm64"
             os: "ubuntu-24.04-arm"
-            version: "1.12"
+            version: "1.13"
             test-opencl: true
           - arch: "x86"
             os: "ubuntu-24.04"
-            version: "1.12"
+            version: "1.13"
             test-opencl: false
+          - arch: "x64"
+            os: "ubuntu-24.04"
+            version: "1.12"
+            test-opencl: true
           - arch: "x64"
             os: "ubuntu-24.04"
             version: "1.11"
@@ -55,29 +64,31 @@ jobs:
             os: "ubuntu-24.04"
             version: "1.10"
             test-opencl: true
+          # Not ubuntu-latest: Julia 1.9's libopenlibm requests an executable stack, which the
+          # glibc of Ubuntu 26.04 refuses
           - arch: "x64"
-            os: "ubuntu-latest"
+            os: "ubuntu-24.04"
             version: "1.9"
             test-opencl: false
           - arch: "x64"
-            os: "ubuntu-latest"
+            os: "ubuntu-24.04"
             version: "1.8"
             test-opencl: false
           - arch: "x64"
-            os: "ubuntu-latest"
+            os: "ubuntu-24.04"
             version: "1.7"
             test-opencl: false
           - arch: "x64"
-            os: "ubuntu-latest"
+            os: "ubuntu-24.04"
             version: "1.6"
             test-opencl: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
-      - uses: julia-actions/cache@v2
+      - uses: julia-actions/cache@v3
       - name: Remove OpenCL on unsupported platforms
         run: |
           sed -i '/^OpenCL = /d' test/Project.toml
@@ -90,7 +101,7 @@ jobs:
         env:
           TEST_OPENCL: ${{ matrix.test-opencl }}
       - uses: julia-actions/julia-processcoverage@v1
-      - uses: codecov/codecov-action@v5
+      - uses: codecov/codecov-action@v7
         env:
           CODECOV_TOKEN: 82aae245-ad5c-41ac-9e30-b64617ce25b0
         with:
