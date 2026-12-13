@@ -259,7 +259,7 @@ function valloc(f, ::Type{T}, N::Int, sz::Int) where T
 end
 
 @inline function _get_vec_pointers(a, idx::Vec{N, <:Integer}) where {N}
-    ptrs = pointer(a) + (idx - 1) * sizeof(eltype(a))
+    ptrs = pointer(a) + (convert(Vec{N, Int}, idx) - 1) * sizeof(eltype(a))
 end
 
 # Have to be careful with optional arguments and @boundscheck,

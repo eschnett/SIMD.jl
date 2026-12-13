@@ -374,11 +374,16 @@ end
     signbit(reinterpret(Vec{N, _signed(T)}, x))
 
 # Pointer arithmetic
-# Cast pointer to Int and back
-@inline Base.:+(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) + y)
-@inline Base.:-(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) - y)
-@inline Base.:+(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(UInt, x) + y)
-@inline Base.:-(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(UInt, x) - y)
+# Cast pointer to Int and back. Vector offsets are first converted to Int
+# (sign- or zero-extended), so that the pointer is not truncated.
+@inline Base.:+(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} =
+    convert(Vec{N,Ptr{T}}, convert(Vec{N,Int}, x) + convert(Vec{N,Int}, y))
+@inline Base.:-(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} =
+    convert(Vec{N,Ptr{T}}, convert(Vec{N,Int}, x) - convert(Vec{N,Int}, y))
+@inline Base.:+(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} =
+    convert(Vec{N,Ptr{T}}, UInt(x) % Int + convert(Vec{N,Int}, y))
+@inline Base.:-(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} =
+    convert(Vec{N,Ptr{T}}, UInt(x) % Int - convert(Vec{N,Int}, y))
 @inline Base.:+(x::Vec{N,Ptr{T}}, y::IntegerTypes) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) + y)
 @inline Base.:-(x::Vec{N,Ptr{T}}, y::IntegerTypes) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) - y)
 

@@ -618,6 +618,40 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
     end
 
+    @testset "Pointer arithmetic with narrow offsets" begin
+        # A pointer whose high bits are set; it is never dereferenced
+        p = Ptr{Float64}(UInt(0x12345678) << (Sys.WORD_SIZE - 32))
+        pv = Vec((p, p))
+        for I in (Int8, Int16, Int32, Int64)
+            off = Vec{2,I}((8, -8))
+            expected = Vec((p + 8, p - 8))
+            @test p + off === expected
+            @test off + p === expected
+            @test p - off === Vec((p - 8, p + 8))
+            @test pv + off === expected
+            @test off + pv === expected
+            @test pv - off === Vec((p - 8, p + 8))
+        end
+        for U in (UInt8, UInt16, UInt32, UInt64)
+            off = Vec{2,U}((8, 16))
+            @test p + off === Vec((p + 8, p + 16))
+            @test pv - off === Vec((p - 8, p - 16))
+        end
+
+        # Indexing an array with narrow integer indices (#133)
+        a = collect(1.0:8.0)
+        for I in (Int8, Int16, Int32, UInt8, UInt16, UInt32)
+            idx = Vec{4,I}((1, 3, 8, 2))
+            @test a[idx] === Vec((1.0, 3.0, 8.0, 2.0))
+            b = zeros(8)
+            b[idx] = Vec((10.0, 30.0, 80.0, 20.0))
+            @test b == [10.0, 20.0, 30.0, 0.0, 0.0, 0.0, 0.0, 80.0]
+        end
+        if is_checking_bounds
+            @test_throws BoundsError a[Vec{4,Int32}((1, 2, 3, 9))]
+        end
+    end
+
     @testset "Prefix masks, loads and stores" begin
         for N in (1, 2, 3, 4, 7, 8, 16, 32, 64)
             for n in (typemin(Int), -1, 0, 1, N - 1, N, N + 1, typemax(Int))
