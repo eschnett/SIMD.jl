@@ -109,9 +109,10 @@ end
     return nothing
 end
 
-# Scalar indices go through `Base.to_index`, which converts them to `Int` and, as in Base,
-# rejects a `Bool` index with or without `@inbounds`.
-@propagate_inbounds function vload(::Type{Vec{N, T}}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
+# Arrays of any dimension take a linear index `i` and access the elements `a[i:i+N-1]` in
+# memory order. Scalar indices go through `Base.to_index`, which converts them to `Int` and,
+# as in Base, rejects a `Bool` index with or without `@inbounds`.
+@propagate_inbounds function vload(::Type{Vec{N, T}}, a::FastContiguousArray{T}, i::Integer, mask=nothing,
                        ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
     i = Base.to_index(i)
     @boundscheck _checkbounds_masked(a, i, Val(N), mask)
@@ -122,8 +123,8 @@ end
 end
 @propagate_inbounds vloada(::Type{Vec{N, T}}, ptr::AnyPtr{T}, mask=nothing) where {N, T} = vload(Vec{N, T}, ptr, mask, Val(true))
 @propagate_inbounds vloadnt(::Type{Vec{N, T}}, ptr::AnyPtr{T}, mask=nothing) where {N, T} = vload(Vec{N, T}, ptr, mask, Val(true), Val(true))
-@propagate_inbounds vloada(::Type{Vec{N, T}}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing) where {N, T} = vload(Vec{N, T}, a, i, mask, Val(true))
-@propagate_inbounds vloadnt(::Type{Vec{N, T}}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing) where {N, T} = vload(Vec{N, T}, a, i, mask, Val(true), Val(true))
+@propagate_inbounds vloada(::Type{Vec{N, T}}, a::FastContiguousArray{T}, i::Integer, mask=nothing) where {N, T} = vload(Vec{N, T}, a, i, mask, Val(true))
+@propagate_inbounds vloadnt(::Type{Vec{N, T}}, a::FastContiguousArray{T}, i::Integer, mask=nothing) where {N, T} = vload(Vec{N, T}, a, i, mask, Val(true), Val(true))
 
 # vstore
 @propagate_inbounds function vstore(x::Vec{N, T}, ptr::AnyPtr{T}, mask::Union{Nothing, Vec{N, Bool}}=nothing,
@@ -134,7 +135,7 @@ end
         Intrinsics.maskedstore(x.data, ptr, mask.data, Val(Aligned), Val(Nontemporal))
     end
 end
-@propagate_inbounds function vstore(x::Vec{N, T}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
+@propagate_inbounds function vstore(x::Vec{N, T}, a::FastContiguousArray{T}, i::Integer, mask=nothing,
                ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
     i = Base.to_index(i)
     @boundscheck _checkbounds_masked(a, i, Val(N), mask)
@@ -152,7 +153,7 @@ end
 @inline vloadx(ptr::AnyPtr, mask::Vec{<:Any, Bool}) =
     Vec(Intrinsics.maskedexpandload(ptr, mask.data))
 
-@propagate_inbounds function vloadx(a::FastContiguousArray{T,1},
+@propagate_inbounds function vloadx(a::FastContiguousArray{T},
                                     i::Integer, mask::Vec{N, Bool}) where {N, T}
     i = Base.to_index(i)
     @boundscheck _checkbounds_compressed(a, i, Val(N), mask)
@@ -165,7 +166,7 @@ end
 @inline vstorec(x::Vec{N, T}, ptr::AnyPtr{T}, mask::Vec{N, Bool}) where {N, T} =
     Intrinsics.maskedcompressstore(x.data, ptr, mask.data)
 
-@propagate_inbounds function vstorec(x::Vec{N, T}, a::FastContiguousArray{T,1},
+@propagate_inbounds function vstorec(x::Vec{N, T}, a::FastContiguousArray{T},
                                      i::Integer, mask::Vec{N, Bool}) where {N, T}
     i = Base.to_index(i)
     @boundscheck _checkbounds_compressed(a, i, Val(N), mask)
@@ -208,21 +209,22 @@ accessed. This is the same as `vstore(v, ptr, prefix_mask(Val(N), n))`.
     vstore(v, ptr, prefix_mask(Val(N), n))
 
 """
-    vload_prefix(::Type{Vec{N,T}}, a::AbstractVector{T}, i::Integer, n::Integer) -> Vec{N,T}
-    vstore_prefix(v::Vec{N,T}, a::AbstractVector{T}, i::Integer, n::Integer) -> a
+    vload_prefix(::Type{Vec{N,T}}, a::AbstractArray{T}, i::Integer, n::Integer) -> Vec{N,T}
+    vstore_prefix(v::Vec{N,T}, a::AbstractArray{T}, i::Integer, n::Integer) -> a
 
 Load or store the elements `a[i:i+k-1]` with `k = clamp(n, 0, N)`, for contiguous
-arrays. Only these elements are bounds checked (use `@inbounds` to skip the check), so this
-handles the last, partial iteration of a vectorized loop at the end of an array.
+arrays; `i` is a linear index. Only these elements are bounds checked (use `@inbounds` to
+skip the check), so this handles the last, partial iteration of a vectorized loop at the end
+of an array.
 """
-@propagate_inbounds function vload_prefix(::Type{Vec{N,T}}, a::FastContiguousArray{T,1},
+@propagate_inbounds function vload_prefix(::Type{Vec{N,T}}, a::FastContiguousArray{T},
                                           i::Integer, n::Integer) where {N,T}
     i = Base.to_index(i)
     k = Int(clamp(n, 0, N))
     @boundscheck checkbounds(a, i:(i + k - 1))
     return GC.@preserve a vload_prefix(Vec{N,T}, pointer(a, i), k)
 end
-@propagate_inbounds function vstore_prefix(v::Vec{N,T}, a::FastContiguousArray{T,1},
+@propagate_inbounds function vstore_prefix(v::Vec{N,T}, a::FastContiguousArray{T},
                                            i::Integer, n::Integer) where {N,T}
     i = Base.to_index(i)
     k = Int(clamp(n, 0, N))
@@ -271,7 +273,7 @@ end
     return Vec(Intrinsics.maskedgather(ptrs.data, mask.data))
 @inline vgather(ptrs::Vec{<:Any,<:AnyPtr{<:BScalarTypes}}, ::Nothing, aligned::Val = Val(false)) =
     vgather(ptrs, one(Vec{length(ptrs),Bool}), aligned)
-@propagate_inbounds function vgather(a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
+@propagate_inbounds function vgather(a::FastContiguousArray{T}, idx::Vec{N, <:Integer},
                                      mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                      ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
@@ -295,7 +297,7 @@ end
 @inline vscatter(x::Vec{N,T}, ptrs::Vec{N,<:AnyPtr{T}},
                  ::Nothing, aligned::Val=Val(false)) where {N, T<:BScalarTypes} =
     vscatter(x, ptrs, one(Vec{N, Bool}), aligned)
-@propagate_inbounds function vscatter(x::Vec{N,T}, a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
+@propagate_inbounds function vscatter(x::Vec{N,T}, a::FastContiguousArray{T}, idx::Vec{N, <:Integer},
                                       mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                       ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
