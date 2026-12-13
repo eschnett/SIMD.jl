@@ -4,6 +4,7 @@ Explicit SIMD vectorization in Julia
 
 [![Code Coverage](https://codecov.io/gh/eschnett/SIMD.jl/branch/master/graph/badge.svg)](https://codecov.io/gh/eschnett/SIMD.jl)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.3355421.svg)](https://doi.org/10.5281/zenodo.3355421)
+[![PkgEval](https://juliaci.github.io/NanosoldierReports/pkgeval_badges/S/SIMD.svg)](https://juliaci.github.io/NanosoldierReports/pkgeval_badges/S/SIMD.html)
 
 | Julia   | CI |
 | ------- | -- |
@@ -52,9 +53,10 @@ The SIMD package provides the usual arithmetic and logical operations for SIMD v
 
 `+ - * / % ^ ! ~ & | $ << >> >>> == != < <= > >=`
 
-`abs cbrt ceil copysign cos div exp exp10 exp2 flipsign floor fma inv isfinite isinf isnan issubnormal log log10 log2 muladd rem round sign signbit sin sqrt trunc vifelse`
+`abs ceil copysign cos div eps exp exp2 flipsign floor fma ifelse¹ inv isfinite isinf isnan issubnormal log log10 log2 muladd rem round sign signbit sin sqrt trunc vifelse`
 
-(Currently missing: `exponent ldexp significand`, many trigonometric functions)
+(Currently missing: `exponent ldexp significand`, many trigonometric functions)  
+¹ Supported on Julia v1.8 and above. For compatibility with lower versions use `vifelse` instead.
 
 These operators and functions are always applied element-wise, i.e. they are applied to each element in parallel, yielding again a SIMD vector as result. This means that e.g. multiplying two vectors yields a vector, and comparing two vectors yields a vector of booleans. This behaviour might seem strange and slightly unusual, but corresponds to the machine instructions provided by the hardware. It is also what is usually needed to vectorize loops.
 
@@ -77,14 +79,20 @@ ys = Base.setindex(ys, 5, 3)   # cannot use ys[3] = 5
 
 Reduction operations reduce a SIMD vector to a scalar. The following reduction operations are provided:
 
-`all any maximum minimum sum prod`
+`all any maximum minimum sum prod bitmask`
 
 Example:
 
 ```julia
+# Sum over a vector
 v = Vec{4,Float64}((1,2,3,4))
 sum(v)
 10.0
+
+# Reduce to a bitmask
+v = Vec{8,Bool}((0,1,1,0,1,1,0,1))
+bitmask(v)
+0xb6
 ```
 
 It is also possible to use reduce with bit operations:
@@ -208,6 +216,21 @@ Note that `vload`, `vstore` etc, by default, check that the indices are in
 bounds of the array. These boundschecks can be turned off using the `@inbounds`
 macro, e.g. `@inbounds vload(V, a, i)`.  This is often crucial for good
 performance.
+
+### GPU backends
+
+There is experimental support for using `vload`, `vstore`, `vgather` and `vscatter`
+on GPU device arrays with supported backends. Support will vary from backend to
+backend. Currently, only OpenCL.jl is tested in CI. OpenCL by default only support
+`vload` and `vstore` on `CLDeviceArray`s. For `vgather` and `vscatter`, the
+`SPV_INTEL_masked_gather_scatter` extension is required, support for which
+currently requires some workarounds such as using the `:khronos` instead of the
+`:llvm` backend and disabling SPIRV validation. See the tests in
+[`test/opencl.jl`](test/opencl.jl) for some examples.
+
+On GPU backends, using `@inbounds` is essential for good performance, as exceptions
+have a large overhead. Otherwise - so far supported - SIMD operations should work
+just like on the CPU.
 
 ## Vector shuffles
 

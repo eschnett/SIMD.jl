@@ -46,8 +46,8 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
     end
 
     @testset "Type conversion" begin
-        @test string(V8I32(v8i32)) == "<8 x Int32>[" * string(v8i32)[2:end-1] * "]"
-        @test string(V4F64(v4f64)) == "<4 x Float64>[" * string(v4f64)[2:end-1] * "]"
+        @test string(V8I32(v8i32)) == "Vec{8, Int32}(" * string(v8i32) * ")"
+        @test string(V4F64(v4f64)) == "Vec{4, Float64}(" * string(v4f64) * ")"
 
         @test convert(V8I32, V8I32(v8i32)) === V8I32(v8i32)
         @test convert(Vec{L8,Int64}, V8I32(v8i32)) ===
@@ -68,6 +68,32 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test reinterpret(Int64, reinterpret(Vec{4, Int16}, x)) == x
 
         @test all(Tuple(convert(Vec{8, Float64}, v)) .== Tuple(v))
+    end
+
+    @testset "convert(target_type, source)" begin
+        for ST in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float16, Float32, Float64)
+            for TT in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float16, Float32, Float64)
+                lower = if ST <: Union{SIMD.UIntTypes, Bool} || TT <: Union{SIMD.UIntTypes, Bool}
+                    zero(ST)
+                elseif ST <: SIMD.FloatingTypes || TT <: SIMD.FloatingTypes
+                    ST(typemin(Int8)) # A reasonable lower bound for any float/signed combination
+                else
+                    ST(max(typemin(TT),typemin(ST)))
+                end
+                upper = if ST <: Bool || TT <: Bool
+                    ST(one(Bool))
+                elseif ST <: SIMD.FloatingTypes || TT <: SIMD.FloatingTypes
+                    ST(typemax(Int8)) # A reasonable upper bound for any float/integer combination
+                else
+                    ST(min(typemax(TT),typemax(ST)))
+                end
+
+                v8s = Tuple(rand(lower:upper,8))
+                v8t = TT.(v8s)
+
+                @test Tuple(SIMD.convert(SIMD.Vec{8,TT}, SIMD.Vec{8,ST}(v8s))) == v8t
+            end
+        end
     end
 
     @testset "Element-wise access" begin
@@ -102,8 +128,9 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         global const v8i32c = map(x->Int32(x*2), v8i32)
 
         notbool(x) = !(x>=typeof(x)(0))
-        for op in (~, +, -, abs, notbool, sign, signbit, count_ones, count_zeros,
-                   leading_ones, leading_zeros, trailing_ones, trailing_zeros)
+        for op in (~, +, -, abs, abs2, notbool, sign, signbit, count_ones, count_zeros,
+                   leading_ones, leading_zeros, conj, real, imag, trailing_ones, trailing_zeros,
+                   bswap)
             @test Tuple(op(V8I32(v8i32))) == map(op, v8i32)
         end
 
@@ -113,8 +140,12 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test Tuple(op(V8I32(v8i32), V8I32(v8i32b))) === map(op, v8i32, v8i32b)
         end
 
-        global vifelsebool(x,y,z) = vifelse(x>=typeof(x)(0),y,z)
-        for op in (vifelsebool, muladd)
+        @static if VERSION >= v"1.8"
+            global ifelsebool(x,y,z) = ifelse(x>=zero(x),y,z)
+        else
+            global ifelsebool(x,y,z) = vifelse(x>=zero(x),y,z)
+        end
+        for op in (ifelsebool, muladd)
             @test Tuple(op(V8I32(v8i32), V8I32(v8i32b), V8I32(v8i32c))) ===
                 map(op, v8i32, v8i32b, v8i32c)
         end
@@ -140,6 +171,14 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V8I32(v8i32)^1) === v8i32.^1
         @test Tuple(V8I32(v8i32)^2) === v8i32.^2
         @test Tuple(V8I32(v8i32)^3) === v8i32.^3
+    end
+
+    @testset "bswap" begin
+        for sz in [1, 2, 4, 8, 16, 32]
+            VszI8 = Vec{sz,Int8}
+            vszi8 = ntuple(i->Int8(ifelse(isodd(i), i, -i)), sz)
+            @test Tuple(bswap(VszI8(vszi8))) == map(bswap, vszi8)
+        end
     end
 
     @testset "saturation" begin
@@ -181,8 +220,8 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         sqrtabs(x) = sqrt(abs(x))
         for op in (
                 +, -,
-                abs, ceil, inv, isfinite, isinf, isnan, issubnormal, floor, powi4,
-                round, sign, signbit, sqrtabs, trunc)
+                abs, abs2, angle, ceil, conj, inv, imag, isfinite, isinf, isnan, issubnormal, floor, powi4,
+                real, round, sign, signbit, sqrtabs, trunc)
             @test Tuple(op(V4F64(v4f64))) === map(op, v4f64)
         end
         function Base.isapprox(t1::Tuple,t2::Tuple)
@@ -257,7 +296,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V4F64(v4f64)^2) === v4f64.^2
         @test Tuple(V4F64(v4f64)^3) === v4f64.^3
 
-        for op in (fma, vifelsebool, muladd)
+        for op in (fma, ifelsebool, muladd)
             @test Tuple(op(V4F64(v4f64), V4F64(v4f64b), V4F64(v4f64c))) ===
                 map(op, v4f64, v4f64b, v4f64c)
         end
@@ -269,6 +308,26 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         # See: https://github.com/eschnett/SIMD.jl/pull/43
         ir = llvm_ir(^, (V4F64(v4f64), Int32(2)))
         @test occursin("@llvm.powi.v4f64", ir)
+
+        #tests for eps implementation
+        @test eps(V4F64) === V4F64(eps(Float64))
+        for v in (
+                V4F64((1, -1000, 100000, -1000000000)),
+                V4F64((0.0, prevfloat(1.0), 1.0, nextfloat(1.0))),
+                V4F64((-1.5, prevfloat(1.5), 1.5, nextfloat(1.5)))
+            )
+            ev = eps(v)
+            for i in 1:4
+                @test ev[i] === eps(v[i])
+            end
+        end
+        #Sanity check
+        let v1 = V4F64((prevfloat(1.0, 2), prevfloat(1.0), 1.0, nextfloat(1.0))),
+                v2 = V4F64((prevfloat(1.5, 2), prevfloat(1.5), 1.5, nextfloat(1.5)))
+            @test v1 + eps(v1) === V4F64((prevfloat(1.0), 1.0, nextfloat(1.0), nextfloat(1.0,2)))
+            @test v2 + eps(v2) === V4F64((prevfloat(1.5), 1.5, nextfloat(1.5), nextfloat(1.5,2)))
+        end
+
     end
 
     @testset "Type promotion" begin
@@ -308,6 +367,18 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             vifelse(signbit(V4F64(v4f64)), V4F64(42), V4F64(v4f64))
         @test vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), 42) ===
             vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), V4F64(42))
+        # Two scalars select into a vector of their promoted type
+        mask = signbit(V4F64(v4f64))
+        @test Tuple(vifelse(mask, 1.0, 2.0)) === map(b -> b ? 1.0 : 2.0, Tuple(mask))
+        @test @inferred(vifelse(mask, 1.0, 2.0)) === vifelse(mask, V4F64(1.0), V4F64(2.0))
+        @test @inferred(vifelse(mask, Int8(1), Int8(2))) ===
+            vifelse(mask, Vec{L4,Int8}(1), Vec{L4,Int8}(2))
+        @test @inferred(vifelse(mask, 1, 2.0)) === vifelse(mask, V4F64(1), V4F64(2.0))
+        @test @inferred(vifelse(mask, true, false)) === mask
+        @test @inferred(vifelse(mask, true, 2)) === vifelse(mask, Vec{L4,Int}(1), Vec{L4,Int}(2))
+        @static if VERSION >= v"1.8"
+            @test ifelse(mask, 1, 2.0) === vifelse(mask, 1, 2.0)
+        end
         for op in (fma, muladd)
             @test op(42, 42, V4F64(v4f64)) ===
                 op(V4F64(42), V4F64(42), V4F64(v4f64))
@@ -354,6 +425,15 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
         @test sum(Vec{3,Float64}(1)) === 3.0
         @test prod(Vec{5,Float64}(2)) === 32.0
+
+        # Floating point reduce IEEEE # https://github.com/eschnett/SIMD.jl/issues/129
+        if SIMD.Intrinsics.SUPPORTS_FMAXIMUM_FMINIMUM
+            t = (1.0, 2.0, NaN, 0.5)
+            tv = SIMD.Vec(t)
+
+            @test isnan(reduce(min, t))
+            @test isnan(reduce(min, tv))
+        end
     end
 
     @testset "Load and store functions" begin
@@ -375,6 +455,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
 
         global const arrf64 = valloc(Float64, L4, 4*L4) do i i end
+        global const arrbool = valloc(Bool, L8, 2*L8) do i isodd(i) end
         for i in 1:length(arrf64)-(L4-1)
             @test vload(V4F64, arrf64, i) === V4F64(ntuple(j->i+j-1, L4))
         end
@@ -441,10 +522,18 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test all(Tuple(@fastmath -v) .≈ Tuple(-v))
         f = v -> @fastmath v + v
         # Test that v+v is rewritten as v * 2.0 (change test if optimization changes)
-        @test occursin(r"fmul fast <4 x double> %[0-9]*, <double 2\.000000e\+00", llvm_ir(f, (v,)))
+        @test occursin(r"fmul fast <4 x double> %[^%,]*,.*double 2\.000000e\+00", llvm_ir(f, (v,)))
 
         a = Vec{8, Int32}(0)
         @test all((@fastmath a + a) == a)
+
+        # `gt_fast` and `ge_fast` exist only in Julia >= 1.10
+        for (op, fast_name) in ((>, :gt_fast), (>=, :ge_fast), (!=, :ne_fast))
+            isdefined(Base.FastMath, fast_name) || continue
+            fast_op = getfield(Base.FastMath, fast_name)
+            @test Tuple(fast_op(v, 2.0)) === map(x -> op(x, 2.0), Tuple(v))
+        end
+        @test occursin("fcmp fast une", llvm_ir((x, y) -> @fastmath(x != y), (v, v)))
     end
 
     @testset "Gather and scatter function" begin
@@ -547,6 +636,58 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                     y[idx1, 1, mask] = v1
                     @test y[idx1arr, 1] == v1arr .* maskarr
                 end
+            end
+        end
+
+        # Test Bool gather/scatter operations (issue #150)
+        @testset "Bool gather and scatter" begin
+            V8BOOL = Vec{L8,Bool}
+            arrbool .= [isodd(i) for i in 1:length(arrbool)]
+            idxarr = floor.(Int, range(1, stop=length(arrbool), length=L8))
+
+            idx = Vec(Tuple(idxarr))
+            expected_vals = [arrbool[i] for i in idxarr]
+            expected_vec = V8BOOL(Tuple(expected_vals))
+
+            @test vgather(arrbool, idx) === expected_vec
+            @test vgathera(arrbool, idx) === expected_vec
+            @test arrbool[idx] === expected_vec
+
+            # Masked gather for Bool
+            maskarr = zeros(Bool, L8)
+            for i in 1:L8
+                maskarr[i] = true
+                mask = Vec(Tuple(maskarr))
+                expected_masked = V8BOOL(Tuple(expected_vals .* maskarr))
+                @test vgather(arrbool, idx, mask) === expected_masked
+                @test vgathera(arrbool, idx, mask) === expected_masked
+                @test arrbool[idx, mask] === expected_masked
+            end
+
+            # Scatter for Bool
+            varr = [isodd(i*3) for i in 1:L8]  # Different pattern for scatter
+            v = Vec(Tuple(varr))
+
+            vscatter(v, fill!(arrbool, false), idx)
+            @test [arrbool[i] for i in idxarr] == varr
+            vscattera(v, fill!(arrbool, false), idx)
+            @test [arrbool[i] for i in idxarr] == varr
+            fill!(arrbool, false)
+            arrbool[idx] = v
+            @test [arrbool[i] for i in idxarr] == varr
+
+            # Masked scatter for Bool
+            maskarr = zeros(Bool, L8)
+            for i in 1:L8
+                maskarr[i] = true
+                mask = Vec(Tuple(maskarr))
+                vscatter(v, fill!(arrbool, false), idx, mask)
+                @test [arrbool[i] for i in idxarr] == varr .* maskarr
+                vscattera(v, fill!(arrbool, false), idx, mask)
+                @test [arrbool[i] for i in idxarr] == varr .* maskarr
+                fill!(arrbool, false)
+                arrbool[idx, mask] = v
+                @test [arrbool[i] for i in idxarr] == varr .* maskarr
             end
         end
     end
@@ -740,6 +881,36 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 end
             end
         end
+
+        let a = zeros(Float32,8), M = zeros(Float64,8,2)
+
+            a[Vec{4,Int}((8,4,3,1))] = 1
+            @test a == Float32[1, 0, 1, 1, 0, 0, 0, 1]
+
+            a[VecRange{4}(5)] = 2
+            @test a == Float32[1, 0, 1, 1, 2, 2, 2, 2]
+
+            M[Vec{4,Int}((8,4,3,1)), 2] = 1
+            @test M == Float64[0 1
+                               0 0
+                               0 1
+                               0 1
+                               0 0
+                               0 0
+                               0 0
+                               0 1]
+
+            M[VecRange{4}(5), 2] = 2
+            @test M == Float64[0 1
+                               0 0
+                               0 1
+                               0 1
+                               0 2
+                               0 2
+                               0 2
+                               0 2]
+        end
+
     end
 
     @testset "Real-world examples" begin
@@ -882,7 +1053,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
     @testset "Vector shuffles" begin
 
-        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float32,Float64)
+        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float16,Float32,Float64)
             a = Vec{4,T}((1,2,3,4))
             b = Vec{4,T}((5,6,7,8))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,T}((3,4,5,6))
@@ -905,7 +1076,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,Bool}((true,false,false,false))
         end
 
-        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float32,Float64)
+        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float16,Float32,Float64)
             a = Vec{4,T}((1,2,3,4))
             b = Vec{4,T}((5,6,7,8))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,T}((3,4,5,6))
@@ -956,6 +1127,45 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test e[1:2, 2] == [0x0a0a0b0c, 0x0e0e0f10]
     end
 
+    @testset "Bool indices are rejected" begin
+        # As in Base, a scalar `Bool` index is an error, with or without `@inbounds`
+        err = ArgumentError("invalid index: true of type Bool")
+        a = collect(1.0:16.0)
+        x = Vec{4,Float64}(0.0)
+        mask = Vec(true, false, true, false)
+        cases = Pair{String,Expr}[
+            "vload"    => :(vload(Vec{4,Float64}, $a, true)),
+            "vloada"   => :(vloada(Vec{4,Float64}, $a, true)),
+            "vloadnt"  => :(vloadnt(Vec{4,Float64}, $a, true)),
+            "vstore"   => :(vstore($x, $a, true)),
+            "vstorea"  => :(vstorea($x, $a, true)),
+            "vstorent" => :(vstorent($x, $a, true)),
+            "vloadx"   => :(vloadx($a, true, $mask)),
+            "vstorec"  => :(vstorec($x, $a, true, $mask)),
+        ]
+        M = reshape(collect(1.0:32.0), 8, 4)
+        r = VecRange{4}(1)
+        idx = Vec(1, 2, 3, 4)
+        for (name, A) in ("Array" => M,
+                          "contiguous view" => view(M, :, 2:3),
+                          "other view" => view(M, 1:8, [1, 3]),
+                          "ReinterpretArray" => reinterpret(Int64, M))
+            y = Vec{4,eltype(A)}(0)
+            append!(cases, [
+                "$name[r, true]"         => :($A[$r, true]),
+                "$name[r, true, mask]"   => :($A[$r, true, $mask]),
+                "$name[r, true] = vec"   => :($A[$r, true] = $y),
+                "$name[r, true] = 0"     => :($A[$r, true] = 0),
+                "$name[idx, true]"       => :($A[$idx, true]),
+                "$name[idx, true] = vec" => :($A[$idx, true] = $y),
+            ])
+        end
+        @testset "$name" for (name, ex) in cases
+            @test_throws err (@eval () -> $ex)()
+            @test_throws err (@eval () -> @inbounds $ex)()
+        end
+    end
+
     @testset "funnel shift" begin
         @test SIMD.Intrinsics.fshl(0x00011000, 0xaa000000, UInt32(8)) == 0x011000aa
         @test SIMD.Intrinsics.fshr(0x00000011, 0x000000aa, UInt32(4)) == 0x1000000a
@@ -987,5 +1197,38 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         r = @fastmath max(x, y)
         @test all(r == Vec(4.0, 3.0, 3.0, 4.0))
     end
+
+    @testset "bitmask" begin
+        for N in [1, 8, 24, 31, 64]
+            tmask = Tuple(rand(Bool,N))
+            vmask = Vec{N,Bool}(tmask)
+            imask = bitmask(vmask)
+            @test count_ones(imask) == sum(tmask)
+
+            M = N - something(findlast(==(true), tmask), 0) # Num original leading zeros
+            K = sizeof(imask)*8 - N # Num extended leading zeros
+            @test leading_zeros(imask) == M + K
+        end
+    end
+
+    @testset "parsable repr" begin
+        v = Vec(1.0, 2.0, 3.0, 4.0)
+        v2 = eval(Meta.parse(repr(v)))
+        @test v === v2
+    end
+
+    @testset "no methods on generic comparison fallbacks" begin
+        # Base defines these in terms of `<`, `<=` and `==`. Adding `Vec` methods
+        # would invalidate all code calling them with abstract argument types.
+        for f in (>, >=, !=)
+            @test !any(m -> m.module === SIMD, methods(f))
+        end
+    end
+
+if parse(Bool, get(ENV, "TEST_OPENCL", "true"))
+    include("opencl.jl")
+else
+    @info "Skipping OpenCL tests"
+end
 
 # end

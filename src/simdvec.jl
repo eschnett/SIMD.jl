@@ -23,29 +23,32 @@ Base.copy(v::Vec) = v
 
 @inline Base.convert(::Type{Vec{N,T}}, v::Vec{N,T}) where {N,T} = v
 @inline function Base.convert(::Type{Vec{N, T1}}, v::Vec{N, T2}) where {T1, T2, N}
-    if T1 <: Union{IntegerTypes, Ptr}
-        if T2 <: Union{IntegerTypes, Ptr, Bool}
+    if T1 <: Ptr || T1 <: LLVMPtr
+        return Vec(Intrinsics.inttoptr(Intrinsics.LVec{N, T1}, v.data))
+    elseif T1 <: BIntegerTypes
+        if T2 <: Ptr || T2 <: LLVMPtr
+            return Vec(Intrinsics.ptrtoint(Intrinsics.LVec{N, T1}, v.data))
+        elseif T2 <: BIntegerTypes
             if sizeof(T1) < sizeof(T2)
                 return Vec(Intrinsics.trunc(Intrinsics.LVec{N, T1}, v.data))
             elseif sizeof(T1) == sizeof(T2)
                 return Vec(Intrinsics.bitcast(Intrinsics.LVec{N, T1}, v.data))
             else
-                if T2 <: UIntTypes
+                if T2 <: Union{UIntTypes, Bool}
                     return Vec(Intrinsics.zext(Intrinsics.LVec{N, T1}, v.data))
                 else
                     return Vec(Intrinsics.sext(Intrinsics.LVec{N, T1}, v.data))
                 end
             end
         elseif T2 <: FloatingTypes
-            if T1 <: UIntTypes
+            if T1 <: Union{UIntTypes, Bool}
                 return Vec(Intrinsics.fptoui(Intrinsics.LVec{N, T1}, v.data))
             elseif T1 <: IntTypes
                 return Vec(Intrinsics.fptosi(Intrinsics.LVec{N, T1}, v.data))
             end
         end
-    end
-    if T1 <: FloatingTypes
-        if T2 <: UIntTypes
+    elseif T1 <: FloatingTypes
+        if T2 <: Union{UIntTypes, Bool}
             return Vec(Intrinsics.uitofp(Intrinsics.LVec{N, T1}, v.data))
         elseif T2 <: IntTypes
             return Vec(Intrinsics.sitofp(Intrinsics.LVec{N, T1}, v.data))
@@ -76,20 +79,19 @@ Base.length(V::Vec) = length(typeof(V))
 Base.size(V::Vec) = size(typeof(V))
 Base.size(V::Vec, n::Integer) = size(typeof(V), n)
 
-if VERSION <= v"1.4.0-rc1.0"
-    function Base.show(io::IO, v::Vec{N,T}) where {N,T}
-        print(io, "<$N x $T>[")
-        join(io, [x.value for x in v.data], ", ")
-        print(io, "]")
-    end
-else
-    # This crashes on pre 1.4-rc2
-    function Base.show(io::IO, v::Vec{N,T}) where {N,T}
-        io = IOContext(io, :typeinfo => eltype(v))
-        print(io, "<$N x $T>[")
-        join(io, [sprint(show, x.value; context=io) for x in v.data], ", ")
-        print(io, "]")
-    end
+
+function Base.show(io::IO, ::MIME"text/plain", v::Vec{N,T}) where {N,T}
+    io = IOContext(io, :typeinfo => eltype(v))
+    print(io, "<$N x $T>[")
+    join(io, [sprint(show, x.value; context=io) for x in v.data], ", ")
+    print(io, "]")
+end
+
+function Base.show(io::IO, v::Vec{N,T}) where {N, T}
+    show(io, Vec{N,T})
+    write(io, "(")
+    show(io, Tuple(v))
+    write(io, ")")
 end
 
 @inline Base.checkbounds(v::Vec, i::IntegerTypes) =
@@ -113,6 +115,8 @@ Base.one(::Vec{N,T}) where {N, T} = one(Vec{N, T})
 Base.reinterpret(::Type{Vec{N, T}}, v::Vec) where {T, N} = Vec(Intrinsics.bitcast(Intrinsics.LVec{N, T}, v.data))
 Base.reinterpret(::Type{Vec{N, T}}, v::ScalarTypes) where {T, N} = Vec(Intrinsics.bitcast(Intrinsics.LVec{N, T}, v))
 Base.reinterpret(::Type{T}, v::Vec) where {T} = Intrinsics.bitcast(T, v.data)
+
+bitmask(v::Vec{<:Any,Bool}) = Intrinsics.bitmask(v.data)
 
 const FASTMATH = Intrinsics.FastMathFlags(Intrinsics.FastMath.fast)
 
@@ -154,6 +158,10 @@ for (op, constraint, llvmop) in UNARY_OPS
         Vec($(llvmop)(x.data))
 end
 
+# Fix up bswap (see <https://github.com/eschnett/SIMD.jl/issues/122>):
+# bswap for 1-byte types is a no-op
+Base.bswap(x::Vec{<:Any, <:Union{Int8,UInt8}}) = x
+
 Base.:+(v::Vec{<:Any, <:ScalarTypes}) = v
 Base.:-(v::Vec{<:Any, <:IntegerTypes}) = zero(v) - v
 Base.:-(v::Vec{<:Any, <:FloatingTypes}) = Vec(Intrinsics.fneg(v.data))
@@ -161,9 +169,11 @@ Base.FastMath.sub_fast(v::Vec{<:Any, <:FloatingTypes}) = Vec(Intrinsics.fneg(v.d
 Base.:~(v::Vec{N, T}) where {N, T<:IntegerTypes} = Vec(Intrinsics.xor(v.data, Vec{N, T}(-1).data))
 Base.:~(v::Vec{N, Bool}) where {N} = Vec(Intrinsics.xor(v.data, Vec{N, Bool}(true).data))
 Base.abs(v::Vec{N, T}) where {N, T} = Vec(vifelse(v < zero(T), -v, v))
+Base.abs2(v::Vec{N, T}) where {N, T} = v*v
 Base.:!(v1::Vec{N,Bool}) where {N} = ~v1
 Base.inv(v::Vec{N, T}) where {N, T<:FloatingTypes} = one(T) / v
 
+_unsigned(::Type{Float16}) = UInt16
 _unsigned(::Type{Float32}) = UInt32
 _unsigned(::Type{Float64}) = UInt64
 function Base.issubnormal(x::Vec{N, T}) where {N, T<:FloatingTypes}
@@ -194,50 +204,50 @@ end
 ####################
 
 const BINARY_OPS = [
-    (:(Base.:+)        , IntegerTypes  , Intrinsics.add)
-    (:(Base.:-)        , IntegerTypes  , Intrinsics.sub)
-    (:(Base.:*)        , IntegerTypes  , Intrinsics.mul)
-    (:(Base.div)       , UIntTypes     , Intrinsics.udiv)
-    (:(Base.div)       , IntTypes      , Intrinsics.sdiv)
-    (:(Base.rem)       , UIntTypes     , Intrinsics.urem)
-    (:(Base.rem)       , IntTypes      , Intrinsics.srem)
+    (:(Base.:+)        , IntegerTypes  , Intrinsics.add),
+    (:(Base.:-)        , IntegerTypes  , Intrinsics.sub),
+    (:(Base.:*)        , IntegerTypes  , Intrinsics.mul),
+    (:(Base.div)       , UIntTypes     , Intrinsics.udiv),
+    (:(Base.div)       , IntTypes      , Intrinsics.sdiv),
+    (:(Base.rem)       , UIntTypes     , Intrinsics.urem),
+    (:(Base.rem)       , IntTypes      , Intrinsics.srem),
 
-    (:(add_saturate) , IntTypes  , Intrinsics.sadd_sat)
-    (:(add_saturate) , UIntTypes , Intrinsics.uadd_sat)
-    (:(sub_saturate) , IntTypes  , Intrinsics.ssub_sat)
-    (:(sub_saturate) , UIntTypes , Intrinsics.usub_sat)
+    (:(add_saturate) , IntTypes  , Intrinsics.sadd_sat),
+    (:(add_saturate) , UIntTypes , Intrinsics.uadd_sat),
+    (:(sub_saturate) , IntTypes  , Intrinsics.ssub_sat),
+    (:(sub_saturate) , UIntTypes , Intrinsics.usub_sat),
 
-    (:(Base.:+)        , FloatingTypes , Intrinsics.fadd)
-    (:(Base.:-)        , FloatingTypes , Intrinsics.fsub)
-    (:(Base.:*)        , FloatingTypes , Intrinsics.fmul)
-    (:(Base.:^)        , FloatingTypes , Intrinsics.pow)
-    (:(Base.:/)        , FloatingTypes , Intrinsics.fdiv)
-    (:(Base.rem)       , FloatingTypes , Intrinsics.frem)
-    (:(Base.min)       , FloatingTypes , Intrinsics.minnum)
-    (:(Base.max)       , FloatingTypes , Intrinsics.maxnum)
-    (:(Base.copysign)  , FloatingTypes , Intrinsics.copysign)
-    (:(Base.:~)        , BIntegerTypes , Intrinsics.xor)
-    (:(Base.:&)        , BIntegerTypes , Intrinsics.and)
-    (:(Base.:|)        , BIntegerTypes , Intrinsics.or)
-    (:(Base.:⊻)        , BIntegerTypes , Intrinsics.xor)
+    (:(Base.:+)        , FloatingTypes , Intrinsics.fadd),
+    (:(Base.:-)        , FloatingTypes , Intrinsics.fsub),
+    (:(Base.:*)        , FloatingTypes , Intrinsics.fmul),
+    (:(Base.:^)        , FloatingTypes , Intrinsics.pow),
+    (:(Base.:/)        , FloatingTypes , Intrinsics.fdiv),
+    (:(Base.rem)       , FloatingTypes , Intrinsics.frem),
+    (:(Base.min)       , FloatingTypes , Intrinsics.minnum),
+    (:(Base.max)       , FloatingTypes , Intrinsics.maxnum),
+    (:(Base.copysign)  , FloatingTypes , Intrinsics.copysign),
+    (:(Base.:~)        , BIntegerTypes , Intrinsics.xor),
+    (:(Base.:&)        , BIntegerTypes , Intrinsics.and),
+    (:(Base.:|)        , BIntegerTypes , Intrinsics.or),
+    (:(Base.:⊻)        , BIntegerTypes , Intrinsics.xor),
 
-    (:(Base.:(==))   , BIntegerTypes  , Intrinsics.icmp_eq)
-    (:(Base.:!=)     , BIntegerTypes  , Intrinsics.icmp_ne)
-    (:(Base.:>)      , BIntTypes      , Intrinsics.icmp_sgt)
-    (:(Base.:>=)     , BIntTypes      , Intrinsics.icmp_sge)
-    (:(Base.:<)      , BIntTypes      , Intrinsics.icmp_slt)
-    (:(Base.:<=)     , BIntTypes      , Intrinsics.icmp_sle)
-    (:(Base.:>)      , UIntTypes      , Intrinsics.icmp_ugt)
-    (:(Base.:>=)     , UIntTypes      , Intrinsics.icmp_uge)
-    (:(Base.:<)      , UIntTypes      , Intrinsics.icmp_ult)
-    (:(Base.:<=)     , UIntTypes      , Intrinsics.icmp_ule)
+    (:(Base.:(==))   , BIntegerTypes  , Intrinsics.icmp_eq),
+    (:(Base.:!=)     , BIntegerTypes  , Intrinsics.icmp_ne),
+    (:(Base.:>)      , BIntTypes      , Intrinsics.icmp_sgt),
+    (:(Base.:>=)     , BIntTypes      , Intrinsics.icmp_sge),
+    (:(Base.:<)      , BIntTypes      , Intrinsics.icmp_slt),
+    (:(Base.:<=)     , BIntTypes      , Intrinsics.icmp_sle),
+    (:(Base.:>)      , UIntTypes      , Intrinsics.icmp_ugt),
+    (:(Base.:>=)     , UIntTypes      , Intrinsics.icmp_uge),
+    (:(Base.:<)      , UIntTypes      , Intrinsics.icmp_ult),
+    (:(Base.:<=)     , UIntTypes      , Intrinsics.icmp_ule),
 
-    (:(Base.:(==))   , FloatingTypes , Intrinsics.fcmp_oeq)
-    (:(Base.:!=)     , FloatingTypes , Intrinsics.fcmp_une)
-    (:(Base.:>)      , FloatingTypes , Intrinsics.fcmp_ogt)
-    (:(Base.:>=)     , FloatingTypes , Intrinsics.fcmp_oge)
-    (:(Base.:<)      , FloatingTypes , Intrinsics.fcmp_olt)
-    (:(Base.:<=)     , FloatingTypes , Intrinsics.fcmp_ole)
+    (:(Base.:(==))   , FloatingTypes , Intrinsics.fcmp_oeq),
+    (:(Base.:!=)     , FloatingTypes , Intrinsics.fcmp_une),
+    (:(Base.:>)      , FloatingTypes , Intrinsics.fcmp_ogt),
+    (:(Base.:>=)     , FloatingTypes , Intrinsics.fcmp_oge),
+    (:(Base.:<)      , FloatingTypes , Intrinsics.fcmp_olt),
+    (:(Base.:<=)     , FloatingTypes , Intrinsics.fcmp_ole),
 ]
 
 function get_fastmath_function(op)
@@ -248,9 +258,19 @@ function get_fastmath_function(op)
     return nothing
 end
 
+# Base defines `>`, `>=` and `!=` generically as `y < x`, `y <= x` and `!(x == y)`,
+# which compile to the same vector comparisons. Base has so few methods for these
+# functions that inference resolves calls with abstract arguments (e.g. `x > 0` with
+# `x::Any`) to those fallbacks, so adding `Vec` methods would invalidate all such
+# code whenever SIMD is loaded. Their fast-math versions do get methods, so that
+# `@fastmath` comparisons keep their flags.
+is_fallback_op(op) = op in (:(Base.:>), :(Base.:>=), :(Base.:!=))
+
 for (op, constraint, llvmop) in BINARY_OPS
-    @eval @inline function $op(x::Vec{N, T}, y::Vec{N, T}) where {N, T <: $constraint}
-        Vec($(llvmop)(x.data, y.data))
+    if !is_fallback_op(op)
+        @eval @inline function $op(x::Vec{N, T}, y::Vec{N, T}) where {N, T <: $constraint}
+            Vec($(llvmop)(x.data, y.data))
+        end
     end
 
     # Add a fast math version if applicable
@@ -263,12 +283,12 @@ end
 
 # overflow
 const OVERFLOW_INTRINSICS = [
-    (:(Base.Checked.add_with_overflow) , IntTypes  , Intrinsics.sadd_with_overflow)
-    (:(Base.Checked.add_with_overflow) , UIntTypes , Intrinsics.uadd_with_overflow)
-    (:(Base.Checked.sub_with_overflow) , IntTypes  , Intrinsics.ssub_with_overflow)
-    (:(Base.Checked.sub_with_overflow) , UIntTypes , Intrinsics.usub_with_overflow)
-    (:(Base.Checked.mul_with_overflow) , IntTypes  , Intrinsics.smul_with_overflow)
-    (:(Base.Checked.mul_with_overflow) , UIntTypes , Intrinsics.umul_with_overflow)
+    (:(Base.Checked.add_with_overflow) , IntTypes  , Intrinsics.sadd_with_overflow),
+    (:(Base.Checked.add_with_overflow) , UIntTypes , Intrinsics.uadd_with_overflow),
+    (:(Base.Checked.sub_with_overflow) , IntTypes  , Intrinsics.ssub_with_overflow),
+    (:(Base.Checked.sub_with_overflow) , UIntTypes , Intrinsics.usub_with_overflow),
+    (:(Base.Checked.mul_with_overflow) , IntTypes  , Intrinsics.smul_with_overflow),
+    (:(Base.Checked.mul_with_overflow) , UIntTypes , Intrinsics.umul_with_overflow),
 ]
 for (op, constraint, llvmop) in OVERFLOW_INTRINSICS
     @eval @inline function $op(x::Vec{N, T}, y::Vec{N, T}) where {N, T <: $constraint}
@@ -307,24 +327,36 @@ end
     vifelse(signbit(v2), -v1, v1)
 @inline Base.copysign(v1::Vec{N,T}, v2::Vec{N,T}) where {N,T<:IntTypes} =
     vifelse(signbit(v2), -abs(v1), abs(v1))
+_signed(::Type{Float16}) = Int16
 _signed(::Type{Float32}) = Int32
 _signed(::Type{Float64}) = Int64
 @inline Base.signbit(x::Vec{N, T}) where {N, T <:FloatingTypes} =
     signbit(reinterpret(Vec{N, _signed(T)}, x))
 
 # Pointer arithmetic
-for op in (:+, :-)
-    @eval begin
-        # Cast pointer to Int and back
-        @inline Base.$op(x::Vec{N,Ptr{T}}, y::Vec{N,Ptr{T}}) where {N,T} =
-            convert(Vec{N, Ptr{T}}, ($(op)(convert(Vec{N, Int}, x), convert(Vec{N, Int}, y))))
-        @inline Base.$op(x::Vec{N,Ptr{T}}, y::Union{IntegerTypes}) where {N,T} = $(op)(x, Vec{N,Ptr{T}}(y))
-        @inline Base.$op(x::IntegerTypes, y::Union{Vec{N,Ptr{T}}}) where {N,T} = $(op)(y, x)
+# Cast pointer to Int and back
+@inline Base.:+(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) + y)
+@inline Base.:-(x::Vec{N,Ptr{T}}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) - y)
+@inline Base.:+(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(UInt, x) + y)
+@inline Base.:-(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} = convert(Vec{N,Ptr{T}}, convert(UInt, x) - y)
+@inline Base.:+(x::Vec{N,Ptr{T}}, y::IntegerTypes) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) + y)
+@inline Base.:-(x::Vec{N,Ptr{T}}, y::IntegerTypes) where {N,T} = convert(Vec{N,Ptr{T}}, convert(Vec{N,UInt}, x) - y)
 
-        @inline Base.$op(x::Vec{N,<:IntegerTypes}, y::Ptr{T}) where {N,T} = $(op)(Vec{N,Ptr{T}}(x), Vec{N,Ptr{T}}(y))
-        @inline Base.$op(x::Ptr{T}, y::Vec{N,<:IntegerTypes}) where {N,T} = $(op)(y, x)
-    end
-end
+# use gep
+@inline Base.:+(x::Vec{N,LLVMPtr{T, AS}}, y::Vec{N,<:IntegerTypes}) where {N,T,AS} = Vec(Intrinsics.add_ptr(x.data, y.data))
+@inline Base.:-(x::Vec{N,LLVMPtr{T, AS}}, y::Vec{N,<:IntegerTypes}) where {N,T,AS} = Vec(Intrinsics.add_ptr(x.data, (-y).data))
+@inline Base.:+(x::LLVMPtr{T, AS}, y::Vec{N,<:IntegerTypes}) where {N,T,AS} = Vec(Intrinsics.add_ptr(x, y.data))
+@inline Base.:-(x::LLVMPtr{T, AS}, y::Vec{N,<:IntegerTypes}) where {N,T,AS} = Vec(Intrinsics.add_ptr(x, (-y).data))
+@inline Base.:+(x::Vec{N,LLVMPtr{T, AS}}, y::IntegerTypes) where {N,T,AS} = Vec(Intrinsics.add_ptr(x.data, y))
+@inline Base.:-(x::Vec{N,LLVMPtr{T, AS}}, y::IntegerTypes) where {N,T,AS} = Vec(Intrinsics.add_ptr(x.data, -y))
+
+@inline Base.:+(y::Vec{N,<:IntegerTypes}, x::Vec{N,<:AnyPtr{T}}) where {N,T} = x + y
+@inline Base.:+(y::Vec{N,<:IntegerTypes}, x::AnyPtr{T}) where {N,T} = x + y
+@inline Base.:+(y::IntegerTypes, x::Vec{N,<:AnyPtr{T}}) where {N,T} = x + y
+
+@inline Base.:-(x::Vec{N,<:AnyPtr{T}}, y::Vec{N,<:AnyPtr{T}}) where {N,T} = convert(Vec{N,Int}, x) - convert(Vec{N,Int}, y)
+@inline Base.:-(x::AnyPtr{T}, y::Vec{N,<:AnyPtr{T}}) where {N,T} = UInt(x) % Int - convert(Vec{N,Int}, y)
+@inline Base.:-(x::Vec{N,<:AnyPtr{T}}, y::AnyPtr{T}) where {N,T} = convert(Vec{N,Int}, x) - UInt(y) % Int
 
 # Bitshifts
 # See https://github.com/JuliaLang/julia/blob/7426625b5c07b0d93110293246089a259a0a677d/src/intrinsics.cpp#L1179-L1196
@@ -381,23 +413,29 @@ end
 
 
 # Vectorize binary functions
-for (op, constraint) in [BINARY_OPS;
-        (:(Base.flipsign) , ScalarTypes)
-        (:(Base.copysign) , ScalarTypes)
-        (:(Base.signbit)  , ScalarTypes)
-        (:(Base.min)      , IntegerTypes)
-        (:(Base.max)      , IntegerTypes)
-        (:(Base.:<<)      , IntegerTypes)
-        (:(Base.:>>)      , IntegerTypes)
-        (:(Base.:>>>)     , IntegerTypes)
-        (:(Base.Checked.add_with_overflow) , IntTypes)
-        (:(Base.Checked.add_with_overflow) , UIntTypes)
-        (:(Base.Checked.sub_with_overflow) , IntTypes)
-        (:(Base.Checked.sub_with_overflow) , UIntTypes)
-        (:(Base.Checked.mul_with_overflow) , IntTypes)
-        (:(Base.Checked.mul_with_overflow) , UIntTypes)
-    ]
-    ops = [op]
+# One method pair per operator, covering all element types it supports, keeps the
+# number of methods added to Base functions (and thus load time) down.
+const VECTORIZED_BINARY_OPS = Dict{Any, Any}()
+for (op, constraint) in [BINARY_OPS; [
+        (:(Base.flipsign) , ScalarTypes),
+        (:(Base.copysign) , ScalarTypes),
+        (:(Base.signbit)  , ScalarTypes),
+        (:(Base.min)      , IntegerTypes),
+        (:(Base.max)      , IntegerTypes),
+        (:(Base.:<<)      , IntegerTypes),
+        (:(Base.:>>)      , IntegerTypes),
+        (:(Base.:>>>)     , IntegerTypes),
+        (:(Base.Checked.add_with_overflow) , IntTypes),
+        (:(Base.Checked.add_with_overflow) , UIntTypes),
+        (:(Base.Checked.sub_with_overflow) , IntTypes),
+        (:(Base.Checked.sub_with_overflow) , UIntTypes),
+        (:(Base.Checked.mul_with_overflow) , IntTypes),
+        (:(Base.Checked.mul_with_overflow) , UIntTypes),
+    ]]
+    VECTORIZED_BINARY_OPS[op] = Union{get(VECTORIZED_BINARY_OPS, op, Union{}), constraint}
+end
+for (op, constraint) in VECTORIZED_BINARY_OPS
+    ops = is_fallback_op(op) ? [] : [op]
     if (fast_op = get_fastmath_function(op)) !== nothing
         push!(ops, fast_op)
     end
@@ -422,8 +460,17 @@ end
 @inline vifelse(v::Bool, v1::T, v2::T) where {T} = ifelse(v, v1, v2)
 @inline vifelse(v::Vec{N, Bool}, v1::Vec{N, T}, v2::Vec{N, T}) where {N, T} =
     Vec(Intrinsics.select(v.data, v1.data, v2.data))
-@inline vifelse(v::Vec{N, Bool}, v1::T2, v2::Vec{N, T}) where {N, T, T2 <:ScalarTypes} = vifelse(v, Vec{N, T}(v1), v2)
-@inline vifelse(v::Vec{N, Bool}, v1::Vec{N, T}, v2::T2) where {N, T, T2 <:ScalarTypes} = vifelse(v, v1, Vec{N, T}(v2))
+# Two scalars are converted to a vector of their promoted type
+@inline function vifelse(v::Vec{N, Bool}, v1::BScalarTypes, v2::BScalarTypes) where {N}
+    T = promote_type(typeof(v1), typeof(v2))
+    return vifelse(v, Vec{N, T}(v1), Vec{N, T}(v2))
+end
+@inline vifelse(v::Vec{N, Bool}, v1::ScalarTypes, v2::Vec{N, T}) where {N, T} = vifelse(v, Vec{N, T}(v1), v2)
+@inline vifelse(v::Vec{N, Bool}, v1::Vec{N, T}, v2::ScalarTypes) where {N, T} = vifelse(v, v1, Vec{N, T}(v2))
+
+@static if VERSION >= v"1.8"
+    @inline Base.ifelse(v::Vec{N, Bool}, v1, v2) where {N} = vifelse(v, v1, v2)
+end
 
 # fma, muladd and vectorization of these
 for (op, llvmop) in [(:fma, Intrinsics.fma), (:muladd, Intrinsics.fmuladd)]
@@ -455,18 +502,18 @@ end
 # Reductions #
 ##############
 const HORZ_REDUCTION_OPS = [
-    (&   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_and)
-    (|   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_or)
-    (max , IntTypes      , Intrinsics.reduce_smax)
-    (max , UIntTypes     , Intrinsics.reduce_umax)
-    (max , FloatingTypes , Intrinsics.reduce_fmax)
-    (min , IntTypes      , Intrinsics.reduce_smin)
-    (min , UIntTypes     , Intrinsics.reduce_umin)
-    (min , FloatingTypes , Intrinsics.reduce_fmin)
-    (+   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_add)
-    (*   , IntegerTypes  , Intrinsics.reduce_mul)
-    (+   , FloatingTypes , Intrinsics.reduce_fadd)
-    (*   , FloatingTypes , Intrinsics.reduce_fmul)
+    (&   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_and),
+    (|   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_or),
+    (max , IntTypes      , Intrinsics.reduce_smax),
+    (max , UIntTypes     , Intrinsics.reduce_umax),
+    (max , FloatingTypes , Intrinsics.SUPPORTS_FMAXIMUM_FMINIMUM ? Intrinsics.reduce_fmaximum : Intrinsics.reduce_fmax),
+    (min , IntTypes      , Intrinsics.reduce_smin),
+    (min , UIntTypes     , Intrinsics.reduce_umin),
+    (min , FloatingTypes , Intrinsics.SUPPORTS_FMAXIMUM_FMINIMUM ? Intrinsics.reduce_fminimum : Intrinsics.reduce_fmin),
+    (+   , Union{IntegerTypes, Bool}  , Intrinsics.reduce_add),
+    (*   , IntegerTypes  , Intrinsics.reduce_mul),
+    (+   , FloatingTypes , Intrinsics.reduce_fadd),
+    (*   , FloatingTypes , Intrinsics.reduce_fmul),
 ]
 
 for (op, constraint, llvmop) in HORZ_REDUCTION_OPS
@@ -494,3 +541,21 @@ end
 @inline function shufflevector(x::Vec{N, T}, y::Vec{N, T}, ::Val{I}) where {N, T, I}
     Vec(Intrinsics.shufflevector(x.data, y.data, Val(I)))
 end
+
+############################
+# Complex Number functions #
+############################
+
+@inline Base.real(v::Vec{N, T}) where {N, T<:ScalarTypes} = v
+@inline Base.conj(v::Vec{N, T}) where {N, T<:ScalarTypes} = v
+@inline Base.angle(v::Vec{N, T}) where {N, T <: FloatingTypes} = vifelse(signbit(v), Vec{N, T}(T(pi)), zero(v))
+@inline Base.imag(v::Vec{N, T}) where {N, T <: ScalarTypes} = zero(v)
+
+#Same implementation as in Base for IEEEFloats
+@inline function Base.eps(x::Vec{N, T}) where {N, T<:FloatingTypes}
+    TU = _unsigned(T)
+    y = reinterpret(Vec{N, T}, reinterpret(Vec{N, TU}, x) ⊻ one(TU))
+    return abs(x - y)
+end
+
+@inline Base.eps(::Type{Vec{N, T}}) where {N, T<:FloatingTypes} = Vec{N, T}(eps(T))

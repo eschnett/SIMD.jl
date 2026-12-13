@@ -1,4 +1,5 @@
 name: CI (Julia nightly)
+
 on:
   pull_request:
     branches:
@@ -7,6 +8,12 @@ on:
     branches:
       - master
     tags: '*'
+
+# needed to allow julia-actions/cache to delete old caches that it has created
+permissions:
+  actions: write
+  contents: read
+
 jobs:
   test_julia_nightly:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }} - ${{ matrix.arch }} - ${{ github.event_name }}
@@ -14,37 +21,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - x64
-          - x86
-        os:
-          - macOS-latest
-          - ubuntu-latest
-          - windows-latest
-        version:
-          - 'nightly'
-        exclude:
-          - os: macOS-latest
-            arch: x86 # 32-bit Julia binaries are not available on macOS
+        include:
+          - arch: "x64"
+            os: "macOS-15-intel"
+            version: "nightly"
+            test-opencl: true
+          - arch: "x64"
+            os: "ubuntu-24.04"
+            version: "nightly"
+            test-opencl: true
+          - arch: "x64"
+            os: "windows-2025"
+            version: "nightly"
+            test-opencl: false
+          - arch: "arm64"
+            os: "macOS-26"
+            version: "nightly"
+            test-opencl: true
+          - arch: "arm64"
+            os: "ubuntu-24.04-arm"
+            version: "nightly"
+            test-opencl: true
+          - arch: "x86"
+            os: "ubuntu-24.04"
+            version: "nightly"
+            test-opencl: false
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v1
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
-      - uses: actions/cache@v1
-        env:
-          cache-name: cache-artifacts
-        with:
-          path: ~/.julia/artifacts
-          key: ${{ runner.os }}-test-${{ env.cache-name }}-${{ hashFiles('**/Project.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-test-${{ env.cache-name }}-
-            ${{ runner.os }}-test-
-            ${{ runner.os }}-
+      - uses: julia-actions/cache@v3
+      - name: Remove OpenCL on unsupported platforms
+        run: |
+          sed -i '/^OpenCL = /d' test/Project.toml
+          sed -i '/^pocl_jll = /d' test/Project.toml
+        if: ${{ !matrix.test-opencl }}
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        with:
+          check_bounds: auto
+        env:
+          TEST_OPENCL: false
       - uses: julia-actions/julia-processcoverage@v1
-      - uses: codecov/codecov-action@v1
+      - uses: codecov/codecov-action@v7
+        env:
+          CODECOV_TOKEN: 82aae245-ad5c-41ac-9e30-b64617ce25b0
         with:
           file: lcov.info
