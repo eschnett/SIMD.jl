@@ -210,6 +210,19 @@ v = arr[idx]                  # vgather
 arr[idx] = v                  # vscatter
 ```
 
+For the last, partial iteration of a vectorized loop, `vload_prefix` and `vstore_prefix` access only the first `n` elements at a pointer (all `N` elements if `n >= N`, none if `n <= 0`). Lanes that are not loaded are set to zero:
+
+```Julia
+GC.@preserve arr begin
+    ptr = pointer(arr, i)
+    n = length(arr) - i + 1                   # number of remaining elements
+    xs = vload_prefix(Vec{4,Float64}, ptr, n)
+    vstore_prefix(2 * xs, ptr, n)
+end
+```
+
+These are `vload` and `vstore` with the mask `prefix_mask(Val(4), n)`, whose first `n` lanes are `true`. `prefix_mask` builds this mask more efficiently than comparing a vector of lane indices with `n`, and can be used with the other masked operations as well.
+
 ### `@inbounds` usage
 
 Note that `vload`, `vstore` etc, by default, check that the indices are in

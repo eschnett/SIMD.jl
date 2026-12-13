@@ -116,27 +116,35 @@ end
 end
 
 """
-    vload_prefix(::Type{Vec{N,T}}, ptr::Ptr{T}, n::Integer) -> Vec{N,T}
+    prefix_mask(::Val{N}, n::Integer) -> Vec{N,Bool}
 
-Load `min(max(n, 0), N)` consecutive elements of `T` from `ptr` into the
-first lanes of a `Vec{N,T}`; remaining lanes are zero. Equivalent to
-`vload(Vec{N,T}, ptr, prefix_mask(Val(N), n))` but composed into one
-call site.
+Return a mask whose first `clamp(n, 0, N)` lanes are `true` and whose other lanes are
+`false`, i.e. lane `i` is `true` if and only if `i <= n`. This is the mask for the last,
+partial iteration of a vectorized loop, and is cheaper to build than comparing a vector of
+lane indices with `n`.
+
+See also `vload_prefix` and `vstore_prefix`.
 """
-@inline function vload_prefix(::Type{Vec{N,T}}, ptr::Ptr{T}, n::Integer) where {N,T}
-    vload(Vec{N,T}, ptr, prefix_mask(Val(N), Int64(n)))
-end
+@inline prefix_mask(::Val{N}, n::Integer) where {N} =
+    Vec(Intrinsics.prefix_mask(Val(N), Int64(clamp(n, 0, N))))
 
 """
-    vstore_prefix!(v::Vec{N,T}, ptr::Ptr{T}, n::Integer) -> Nothing
+    vload_prefix(::Type{Vec{N,T}}, ptr::Union{Ptr{T},LLVMPtr{T}}, n::Integer) -> Vec{N,T}
 
-Store the first `min(max(n, 0), N)` lanes of `v` to `ptr`; remaining
-lanes are not written. Equivalent to
-`vstore(v, ptr, prefix_mask(Val(N), n))` but composed into one call site.
+Load the first `clamp(n, 0, N)` lanes from `ptr`, and set the other lanes to zero. Only the
+loaded elements are accessed. This is the same as `vload(Vec{N,T}, ptr, prefix_mask(Val(N), n))`.
 """
-@inline function vstore_prefix!(v::Vec{N,T}, ptr::Ptr{T}, n::Integer) where {N,T}
-    vstore(v, ptr, prefix_mask(Val(N), Int64(n)))
-end
+@inline vload_prefix(::Type{Vec{N,T}}, ptr::AnyPtr{T}, n::Integer) where {N,T} =
+    vload(Vec{N,T}, ptr, prefix_mask(Val(N), n))
+
+"""
+    vstore_prefix(v::Vec{N,T}, ptr::Union{Ptr{T},LLVMPtr{T}}, n::Integer) -> Nothing
+
+Store the first `clamp(n, 0, N)` lanes of `v` to `ptr`. The other elements are not
+accessed. This is the same as `vstore(v, ptr, prefix_mask(Val(N), n))`.
+"""
+@inline vstore_prefix(v::Vec{N,T}, ptr::AnyPtr{T}, n::Integer) where {N,T} =
+    vstore(v, ptr, prefix_mask(Val(N), n))
 
 function valloc(::Type{T}, N::Int, sz::Int) where T
     @assert N > 0
