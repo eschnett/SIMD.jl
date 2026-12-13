@@ -430,7 +430,8 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         return collect(Iterators.flatten(r))[1:length(xs)]
     end
     same(as, bs) = length(as) == length(bs) && all(map(===, as, bs))
-    # Arithmetic need not preserve NaN payloads
+    # Floating-point operations need not preserve NaN payloads. (On x86, LLVM sometimes
+    # passes BFloat16 values through Float32, which turns every NaN into 0x7fc0.)
     same_nan(as, bs) = length(as) == length(bs) && all(map((a, b) -> a === b || isnan(a) && isnan(b), as, bs))
     # Values to test with: special values, subnormals, values around ties, and random bit
     # patterns
@@ -453,9 +454,9 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
         for T in FLOAT_TYPES
             xs = test_values(T)
-            @test same(lanewise(round, xs), round.(xs))
+            @test same_nan(lanewise(round, xs), round.(xs))
             for r in (RoundNearest, RoundNearestTiesAway, RoundToZero, RoundDown, RoundUp)
-                @test same(lanewise(x -> round(x, r), xs), round.(xs, r))
+                @test same_nan(lanewise(x -> round(x, r), xs), round.(xs, r))
             end
             @test same(lanewise(issubnormal, xs), issubnormal.(xs))
 
@@ -507,8 +508,8 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             T === BFloat16 ? (((fr, e),) -> (T(fr), e))(frexp(Float32(x))) : frexp(x)
         for T in FLOAT_TYPES
             xs = test_values(T)
-            @test same(lanewise(significand, xs), significand.(xs))
-            @test same(lanewise(x -> frexp(x)[1], xs), first.(ref_frexp.(xs)))
+            @test same_nan(lanewise(significand, xs), significand.(xs))
+            @test same_nan(lanewise(x -> frexp(x)[1], xs), first.(ref_frexp.(xs)))
             @test same(lanewise(x -> frexp(x)[2], xs), last.(ref_frexp.(xs)))
             good = filter(x -> !iszero(x) && isfinite(x), xs)
             @test same(lanewise(exponent, good), ref_exponent.(good))

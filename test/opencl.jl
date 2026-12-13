@@ -140,6 +140,7 @@ end
 
         # No ties: SPIRVIntrinsics.jl (1.0) overrides `round(::Vec)` in kernels with OpenCL's
         # `round`, which rounds ties away from zero
+        # (https://github.com/JuliaGPU/OpenCL.jl/issues/648)
         xs = Float32[-2.7, -0.4, 0.6, 1.2, 2.6, 3.7, 1f-40, 1f8]
         a = CLVector{Float32}(xs)
         r = similar(a)
