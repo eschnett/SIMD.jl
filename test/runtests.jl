@@ -367,6 +367,18 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             vifelse(signbit(V4F64(v4f64)), V4F64(42), V4F64(v4f64))
         @test vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), 42) ===
             vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), V4F64(42))
+        # Two scalars select into a vector of their promoted type
+        mask = signbit(V4F64(v4f64))
+        @test Tuple(vifelse(mask, 1.0, 2.0)) === map(b -> b ? 1.0 : 2.0, Tuple(mask))
+        @test @inferred(vifelse(mask, 1.0, 2.0)) === vifelse(mask, V4F64(1.0), V4F64(2.0))
+        @test @inferred(vifelse(mask, Int8(1), Int8(2))) ===
+            vifelse(mask, Vec{L4,Int8}(1), Vec{L4,Int8}(2))
+        @test @inferred(vifelse(mask, 1, 2.0)) === vifelse(mask, V4F64(1), V4F64(2.0))
+        @test @inferred(vifelse(mask, true, false)) === mask
+        @test @inferred(vifelse(mask, true, 2)) === vifelse(mask, Vec{L4,Int}(1), Vec{L4,Int}(2))
+        @static if VERSION >= v"1.8"
+            @test ifelse(mask, 1, 2.0) === vifelse(mask, 1, 2.0)
+        end
         for op in (fma, muladd)
             @test op(42, 42, V4F64(v4f64)) ===
                 op(V4F64(42), V4F64(42), V4F64(v4f64))
@@ -1141,6 +1153,45 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test e[VecRange{2}(1), 2] === Vec{2, UInt32}((0x0c0b0a0a, 0x100f0e0e))
         e[VecRange{2}(1), 2] = Vec{2, UInt32}((0x0a0a0b0c, 0x0e0e0f10))
         @test e[1:2, 2] == [0x0a0a0b0c, 0x0e0e0f10]
+    end
+
+    @testset "Bool indices are rejected" begin
+        # As in Base, a scalar `Bool` index is an error, with or without `@inbounds`
+        err = ArgumentError("invalid index: true of type Bool")
+        a = collect(1.0:16.0)
+        x = Vec{4,Float64}(0.0)
+        mask = Vec(true, false, true, false)
+        cases = Pair{String,Expr}[
+            "vload"    => :(vload(Vec{4,Float64}, $a, true)),
+            "vloada"   => :(vloada(Vec{4,Float64}, $a, true)),
+            "vloadnt"  => :(vloadnt(Vec{4,Float64}, $a, true)),
+            "vstore"   => :(vstore($x, $a, true)),
+            "vstorea"  => :(vstorea($x, $a, true)),
+            "vstorent" => :(vstorent($x, $a, true)),
+            "vloadx"   => :(vloadx($a, true, $mask)),
+            "vstorec"  => :(vstorec($x, $a, true, $mask)),
+        ]
+        M = reshape(collect(1.0:32.0), 8, 4)
+        r = VecRange{4}(1)
+        idx = Vec(1, 2, 3, 4)
+        for (name, A) in ("Array" => M,
+                          "contiguous view" => view(M, :, 2:3),
+                          "other view" => view(M, 1:8, [1, 3]),
+                          "ReinterpretArray" => reinterpret(Int64, M))
+            y = Vec{4,eltype(A)}(0)
+            append!(cases, [
+                "$name[r, true]"         => :($A[$r, true]),
+                "$name[r, true, mask]"   => :($A[$r, true, $mask]),
+                "$name[r, true] = vec"   => :($A[$r, true] = $y),
+                "$name[r, true] = 0"     => :($A[$r, true] = 0),
+                "$name[idx, true]"       => :($A[$idx, true]),
+                "$name[idx, true] = vec" => :($A[$idx, true] = $y),
+            ])
+        end
+        @testset "$name" for (name, ex) in cases
+            @test_throws err (@eval () -> $ex)()
+            @test_throws err (@eval () -> @inbounds $ex)()
+        end
     end
 
     @testset "funnel shift" begin
