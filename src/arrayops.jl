@@ -403,7 +403,9 @@ end
     _pointer(arr, i, I)
 Pointer to the element `arr[i, I...]`.
 """
-Base.@propagate_inbounds _pointer(arr::Union{Array, Base.ReinterpretArray}, i, I) =
+# Any `DenseArray` (e.g. `PtrArray` from StrideArraysCore.jl, `UnsafeArray` from
+# UnsafeArrays.jl) stores its elements contiguously in column-major order
+Base.@propagate_inbounds _pointer(arr::Union{DenseArray, Base.ReinterpretArray}, i, I) =
     pointer(arr, Base._sub2ind(axes(arr), i, I...))
 Base.@propagate_inbounds _pointer(arr::Base.FastContiguousSubArray, i, I) =
     pointer(arr, Base._sub2ind(axes(arr), i, I...))
