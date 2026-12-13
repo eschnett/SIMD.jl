@@ -1185,6 +1185,75 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test e[1:2, 2] == [0x0a0a0b0c, 0x0e0e0f10]
     end
 
+    @testset "Masked accesses check only the active lanes" begin
+        # Try every mask at every position around both ends of an array. An access must
+        # succeed if and only if all the elements it accesses are in bounds.
+        len = 10
+        a = Float64.(1:len)
+        x = Vec(-1.0, -2.0, -3.0, -4.0)
+        inbounds(elts) = all(e -> 1 <= e <= len, elts)
+        throws_bounds(f) = try f(); false catch e; e isa BoundsError || rethrow(); true end
+        for bits in 0:15, i in -4:len+2
+            mask = Vec(ntuple(k -> (bits >> (k - 1)) & 1 == 1, 4))
+            lanes = filter(k -> mask[k], 1:4)
+            # vload, vstore and VecRange indexing access a[i+k-1] for the active lanes k
+            elts = i .+ lanes .- 1
+            want = Vec(ntuple(k -> mask[k] ? Float64(i + k - 1) : 0.0, 4))
+            stored = copy(a)
+            for (k, e) in zip(lanes, elts)
+                inbounds(elts) && (stored[e] = x[k])
+            end
+            r = VecRange{4}(i)
+            for (load, store) in ((() -> vload(Vec{4,Float64}, a, i, mask), b -> vstore(x, b, i, mask)),
+                                  (() -> a[r, mask], b -> (b[r, mask] = x)))
+                if inbounds(elts)
+                    @test load() === want
+                    b = copy(a); store(b); @test b == stored
+                else
+                    @test throws_bounds(load)
+                    @test throws_bounds(() -> store(copy(a)))
+                end
+            end
+            # vloadx and vstorec access a[i:i+count(mask)-1]
+            elts = i .+ (0:length(lanes)-1)
+            if inbounds(elts)
+                want = zeros(4); want[lanes] = a[elts]
+                @test vloadx(a, i, mask) === Vec(Tuple(want))
+                b = copy(a); vstorec(x, b, i, mask)
+                want = copy(a); want[elts] = [x[k] for k in lanes]
+                @test b == want
+            else
+                @test throws_bounds(() -> vloadx(a, i, mask))
+                @test throws_bounds(() -> vstorec(x, copy(a), i, mask))
+            end
+            # vgather, vscatter and Vec indexing access a[idx[k]] for the active lanes k
+            idx = Vec(i, i + 2, i + 1, i + 3)
+            elts = [idx[k] for k in lanes]
+            if inbounds(elts)
+                want = Vec(ntuple(k -> mask[k] ? Float64(idx[k]) : 0.0, 4))
+                @test vgather(a, idx, mask) === want
+                @test a[idx, mask] === want
+                b = copy(a); vscatter(x, b, idx, mask)
+                want = copy(a); want[elts] = [x[k] for k in lanes]
+                @test b == want
+                b = copy(a); b[idx, mask] = x
+                @test b == want
+            else
+                @test throws_bounds(() -> vgather(a, idx, mask))
+                @test throws_bounds(() -> a[idx, mask])
+                @test throws_bounds(() -> vscatter(x, copy(a), idx, mask))
+                @test throws_bounds(() -> (copy(a)[idx, mask] = x))
+            end
+        end
+        # The other indices of a multi-dimensional array are still checked
+        M = reshape(Float64.(1:20), 10, 2)
+        mask = Vec(true, true, false, false)
+        @test M[VecRange{4}(9), 2, mask] === Vec(19.0, 20.0, 0.0, 0.0)
+        @test throws_bounds(() -> M[VecRange{4}(9), 3, mask])
+        @test throws_bounds(() -> M[VecRange{4}(9), 3, zero(mask)])
+        @test throws_bounds(() -> M[Vec(9, 10, 11, 12), 3, mask])
+    end
+
     @testset "Bool indices are rejected" begin
         # As in Base, a scalar `Bool` index is an error, with or without `@inbounds`
         err = ArgumentError("invalid index: true of type Bool")
