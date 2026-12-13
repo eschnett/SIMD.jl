@@ -540,6 +540,36 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             end
             @test b == [i <= k ? T(i) : T(-1) for i in 1:N]
         end
+
+        # With an array, only the accessed elements `a[i:i+k-1]` are bounds checked
+        len = 10
+        a = Float64.(1:len)
+        x = Vec(-1.0, -2.0, -3.0, -4.0)
+        loadib(a, i, n) = @inbounds vload_prefix(Vec{4,Float64}, a, i, n)
+        storeib!(a, i, n) = @inbounds vstore_prefix(x, a, i, n)
+        for i in -2:len+2, n in (typemin(Int), -1, 0, 1, 2, 3, 4, 5, typemax(Int))
+            k = clamp(n, 0, 4)
+            elts = i:(i + k - 1)
+            want = Vec(ntuple(l -> l <= k ? Float64(i + l - 1) : 0.0, 4))
+            if all(e -> 1 <= e <= len, elts)
+                stored = copy(a)
+                stored[elts] = [x[l] for l in 1:k]
+                @test vload_prefix(Vec{4,Float64}, a, i, n) === want
+                @test loadib(a, i, n) === want
+                b = copy(a)
+                @test vstore_prefix(x, b, i, n) === b
+                @test b == stored
+                b = copy(a)
+                storeib!(b, i, n)
+                @test b == stored
+            else
+                @test_throws BoundsError vload_prefix(Vec{4,Float64}, a, i, n)
+                @test_throws BoundsError vstore_prefix(x, copy(a), i, n)
+            end
+        end
+        v = view(a, 3:9)                # 7 elements
+        @test vload_prefix(Vec{4,Float64}, v, 6, 2) === Vec(8.0, 9.0, 0.0, 0.0)
+        @test_throws BoundsError vload_prefix(Vec{4,Float64}, v, 6, 3)
     end
 
     @testset "fastmath" begin

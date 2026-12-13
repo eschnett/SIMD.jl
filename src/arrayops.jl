@@ -152,6 +152,30 @@ accessed. This is the same as `vstore(v, ptr, prefix_mask(Val(N), n))`.
 @inline vstore_prefix(v::Vec{N,T}, ptr::AnyPtr{T}, n::Integer) where {N,T} =
     vstore(v, ptr, prefix_mask(Val(N), n))
 
+"""
+    vload_prefix(::Type{Vec{N,T}}, a::AbstractVector{T}, i::Integer, n::Integer) -> Vec{N,T}
+    vstore_prefix(v::Vec{N,T}, a::AbstractVector{T}, i::Integer, n::Integer) -> a
+
+Load or store the elements `a[i:i+k-1]` with `k = clamp(n, 0, N)`, for contiguous
+arrays. Only these elements are bounds checked (use `@inbounds` to skip the check), so this
+handles the last, partial iteration of a vectorized loop at the end of an array.
+"""
+@propagate_inbounds function vload_prefix(::Type{Vec{N,T}}, a::FastContiguousArray{T,1},
+                                          i::Integer, n::Integer) where {N,T}
+    i = Base.to_index(i)
+    k = Int(clamp(n, 0, N))
+    @boundscheck checkbounds(a, i:(i + k - 1))
+    return GC.@preserve a vload_prefix(Vec{N,T}, pointer(a, i), k)
+end
+@propagate_inbounds function vstore_prefix(v::Vec{N,T}, a::FastContiguousArray{T,1},
+                                           i::Integer, n::Integer) where {N,T}
+    i = Base.to_index(i)
+    k = Int(clamp(n, 0, N))
+    @boundscheck checkbounds(a, i:(i + k - 1))
+    GC.@preserve a vstore_prefix(v, pointer(a, i), k)
+    return a
+end
+
 function valloc(::Type{T}, N::Int, sz::Int) where T
     @assert N > 0
     @assert sz >= 0
