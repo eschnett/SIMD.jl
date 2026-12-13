@@ -429,6 +429,11 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         r = [Tuple(f(Vec(ntuple(j -> ys[i+j], 4)))) for i in 0:4:n-1]
         return collect(Iterators.flatten(r))[1:length(xs)]
     end
+    # Apply the scalar function `f` to each element of `xs`, without letting LLVM vectorize
+    # the loop: Julia 1.13's LLVM fails to generate SVE code for some loops over BFloat16
+    # ("Cannot select: nxv4bf16 = vselect")
+    @noinline call_noinline(f, x) = f(x)
+    scalarmap(f, xs) = [call_noinline(f, x) for x in xs]
     same(as, bs) = length(as) == length(bs) && all(map(===, as, bs))
     # Floating-point operations need not preserve NaN payloads. (On x86, LLVM sometimes
     # passes BFloat16 values through Float32, which turns every NaN into 0x7fc0.)
@@ -439,7 +444,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         U = Base.uinttype(T)
         xs = T[0, 1, 2, 3, 0.5, 1.5, 2.5, 4.5, 0.1, 100, T(pi), Inf, NaN,
                nextfloat(zero(T)), prevfloat(floatmin(T)), floatmin(T), floatmax(T)]
-        return [xs; -xs; reinterpret.(T, rand(U, 200))]
+        return [xs; scalarmap(-, xs); reinterpret.(T, rand(U, 200))]
     end
 
     @testset "Rounding and conversion to integers" begin
@@ -454,16 +459,16 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
         for T in FLOAT_TYPES
             xs = test_values(T)
-            @test same_nan(lanewise(round, xs), round.(xs))
+            @test same_nan(lanewise(round, xs), scalarmap(round, xs))
             for r in (RoundNearest, RoundNearestTiesAway, RoundToZero, RoundDown, RoundUp)
-                @test same_nan(lanewise(x -> round(x, r), xs), round.(xs, r))
+                @test same_nan(lanewise(x -> round(x, r), xs), scalarmap(x -> round(x, r), xs))
             end
-            @test same(lanewise(issubnormal, xs), issubnormal.(xs))
+            @test same(lanewise(issubnormal, xs), scalarmap(issubnormal, xs))
 
             for I in INT_TYPES
                 # Values around the limits of `I`
                 lims = T[typemin(I), typemax(I), -1, -0.5, -0.0, 0.5]
-                ys = [xs; lims; nextfloat.(lims); prevfloat.(lims)]
+                ys = [xs; lims; scalarmap(nextfloat, lims); scalarmap(prevfloat, lims)]
                 for f in (trunc, floor, ceil, round)
                     # Some scalar conversions do not throw when they should, e.g.
                     # BFloat16s.jl's `floor(UInt16, BFloat16(65536))`, and
@@ -484,7 +489,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 @test_throws InexactError trunc(I, Vec(T(1), T(Inf), T(2), T(3)))
                 # Out-of-range lanes do not affect the other lanes
                 good = filter(y -> maybe(trunc, I, y) !== :inexact, ys)
-                @test same(lanewise(v -> unsafe_trunc(I, v), good), unsafe_trunc.(I, good))
+                @test same(lanewise(v -> unsafe_trunc(I, v), good), scalarmap(y -> unsafe_trunc(I, y), good))
                 @test Tuple(unsafe_trunc(I, Vec(T(1), T(NaN), T(2), T(Inf))))[[1, 3]] === (I(1), I(2))
             end
         end
@@ -508,11 +513,11 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             T === BFloat16 ? (((fr, e),) -> (T(fr), e))(frexp(Float32(x))) : frexp(x)
         for T in FLOAT_TYPES
             xs = test_values(T)
-            @test same_nan(lanewise(significand, xs), significand.(xs))
-            @test same_nan(lanewise(x -> frexp(x)[1], xs), first.(ref_frexp.(xs)))
-            @test same(lanewise(x -> frexp(x)[2], xs), last.(ref_frexp.(xs)))
+            @test same_nan(lanewise(significand, xs), scalarmap(significand, xs))
+            @test same_nan(lanewise(x -> frexp(x)[1], xs), scalarmap(x -> ref_frexp(x)[1], xs))
+            @test same(lanewise(x -> frexp(x)[2], xs), scalarmap(x -> ref_frexp(x)[2], xs))
             good = filter(x -> !iszero(x) && isfinite(x), xs)
-            @test same(lanewise(exponent, good), ref_exponent.(good))
+            @test same(lanewise(exponent, good), scalarmap(ref_exponent, good))
             for bad in (T(0), -T(0), T(Inf), -T(Inf), T(NaN))
                 @test_throws DomainError exponent(Vec(T(1), bad, T(2), T(3)))
             end
@@ -524,13 +529,13 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                   typemax(Int), typemin(Int)]
             es = [es; es .+ 1; es .- 1]
             for e in es
-                @test same_nan(lanewise(x -> ldexp(x, e), xs), ref_ldexp.(xs, e))
+                @test same_nan(lanewise(x -> ldexp(x, e), xs), scalarmap(x -> ref_ldexp(x, e), xs))
             end
             # Vectors of exponents of various types
             for E in (Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64)
                 ees = E[clamp(Int128(e), Int128(typemin(E)), Int128(typemax(E))) for e in es]
                 for x in xs[1:4:end]
-                    @test same_nan(lanewise(e -> ldexp(Vec{4,T}(x), e), ees), ref_ldexp.(x, ees))
+                    @test same_nan(lanewise(e -> ldexp(Vec{4,T}(x), e), ees), scalarmap(e -> ref_ldexp(x, e), ees))
                 end
             end
             @test Tuple(ldexp(Vec{4,T}(T(1)), big(10)^100)) === ntuple(_ -> T(Inf), 4)
