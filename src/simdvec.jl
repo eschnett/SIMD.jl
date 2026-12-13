@@ -503,6 +503,13 @@ for (op, constraint) in VECTORIZED_BINARY_OPS
     end
 end
 
+# Pointer vectors compare with a single pointer of the same type (`!=`, `>` and `>=` use
+# Base's generic fallbacks, see `is_fallback_op`)
+for op in (:(Base.:(==)), :(Base.:<), :(Base.:<=))
+    @eval @inline $op(x::Vec{N, T}, y::T) where {N, T <: PtrTypes} = $op(x, Vec{N, T}(y))
+    @eval @inline $op(x::T, y::Vec{N, T}) where {N, T <: PtrTypes} = $op(Vec{N, T}(x), y)
+end
+
 #####################
 # Ternary operators #
 #####################

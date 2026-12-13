@@ -703,6 +703,17 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test (pv <= qv) === Vec(true, true)
             @test (pv > qv) === Vec(false, false)
             @test (pv >= qv) === Vec(false, true)
+            # also with a single pointer, on either side
+            @test (pv == p) === Vec(true, false)
+            @test (pv != p) === Vec(false, true)
+            @test (pv < p + 8) === Vec(true, false)
+            @test (pv <= p) === Vec(true, false)
+            @test (pv > p) === Vec(false, true)
+            @test (pv >= p + 8) === Vec(false, true)
+            @test (p + 8 == pv) === Vec(false, true)
+            @test (p < pv) === Vec(false, true)
+            @test (p + 8 <= pv) === Vec(false, true)
+            @test (p > pv) === Vec(false, false)
 
             # Reinterpretation to and from integers
             u = reinterpret(Vec{2,UInt}, pv)
@@ -734,6 +745,10 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(vifelse(Vec(true, false), lv, Vec((lp2, lp1)))) === (lp1, lp1)
         @test (lv == Vec((lp1, lp1))) === Vec(true, false)
         @test (lv < Vec((lp2, lp2))) === Vec(true, false)
+        @test (lv == lp1) === Vec(true, false)
+        @test (lv <= lp1) === Vec(true, false)
+        @test (lp1 < lv) === Vec(false, true)
+        @test (lv >= lp2) === Vec(false, true)
         @test Tuple(reinterpret(Vec{2,UInt}, lv)) === (UInt(0x1000), UInt(0x1008))
         @test reinterpret(Vec{2,Core.LLVMPtr{Float64,1}}, reinterpret(Vec{2,UInt}, lv)) === lv
     end
