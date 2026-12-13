@@ -1,5 +1,11 @@
 using SIMD
 using Test, InteractiveUtils
+using BFloat16s: BFloat16s, BFloat16
+
+# BFloat16 vectors are supported where BFloat16s.jl uses `Core.BFloat16`
+const test_bfloat16 = SIMD.SUPPORTS_BFLOAT16 && BFloat16 === Core.BFloat16
+test_bfloat16 || @info "Skipping BFloat16 tests"
+const FLOAT_TYPES = test_bfloat16 ? (Float16, BFloat16, Float32, Float64) : (Float16, Float32, Float64)
 
 using Base: setindex
 
@@ -71,8 +77,8 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
     end
 
     @testset "convert(target_type, source)" begin
-        for ST in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float16, Float32, Float64)
-            for TT in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float16, Float32, Float64)
+        for ST in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, FLOAT_TYPES...)
+            for TT in (Bool, Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, FLOAT_TYPES...)
                 lower = if ST <: Union{SIMD.UIntTypes, Bool} || TT <: Union{SIMD.UIntTypes, Bool}
                     zero(ST)
                 elseif ST <: SIMD.FloatingTypes || TT <: SIMD.FloatingTypes
@@ -88,7 +94,12 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                     ST(min(typemax(TT),typemax(ST)))
                 end
 
-                v8s = Tuple(rand(lower:upper,8))
+                v8s = if ST <: SIMD.FloatingTypes
+                    # BFloat16 does not support ranges
+                    Tuple(ST.(rand(Int(lower):Int(upper), 8)))
+                else
+                    Tuple(rand(lower:upper,8))
+                end
                 v8t = TT.(v8s)
 
                 @test Tuple(SIMD.convert(SIMD.Vec{8,TT}, SIMD.Vec{8,ST}(v8s))) == v8t
@@ -1053,7 +1064,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
     @testset "Vector shuffles" begin
 
-        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float16,Float32,Float64)
+        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,FLOAT_TYPES...)
             a = Vec{4,T}((1,2,3,4))
             b = Vec{4,T}((5,6,7,8))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,T}((3,4,5,6))
@@ -1076,7 +1087,7 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,Bool}((true,false,false,false))
         end
 
-        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,Float16,Float32,Float64)
+        for T in (Int8,UInt8,Int16,UInt16,Int32,UInt32,Int64,UInt64,FLOAT_TYPES...)
             a = Vec{4,T}((1,2,3,4))
             b = Vec{4,T}((5,6,7,8))
             @test shufflevector(a, b, Val((2,3,4,5))) === Vec{4,T}((3,4,5,6))
@@ -1222,6 +1233,137 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         # would invalidate all code calling them with abstract argument types.
         for f in (>, >=, !=)
             @test !any(m -> m.module === SIMD, methods(f))
+        end
+    end
+
+    @testset "BFloat16" begin
+        if !test_bfloat16
+            @test_skip false
+        else
+            T = BFloat16
+            V8 = Vec{8, T}
+            xs = map(T, (1.5, -2.25, 3.0, 0.375, -0.0, 7.5, 100.0, 0.0078125))
+            ys = map(T, (0.5, 4.0, -1.25, 3.0, 2.0, -0.75, 0.125, 16.0))
+            zs = map(T, (1.0, -1.0, 0.25, 8.0, -3.0, 0.5, 2.0, -0.5))
+            x, y, z = V8(xs), V8(ys), V8(zs)
+            # Reference results: compute in Float32, round once to BFloat16
+            ref(f, args...) = T(f(map(Float32, args)...))
+
+            @testset "construction and access" begin
+                @test x isa Vec{8, Core.BFloat16}
+                @test Tuple(x) === xs
+                @test NTuple{8, T}(x) === xs
+                @test x[3] === xs[3]
+                @test setindex(x, 9, 2)[2] === T(9)
+                @test V8(2) === V8(ntuple(_ -> T(2), 8))
+                @test zero(x) === V8(T(0))
+                @test one(x) === V8(T(1))
+                @test sprint(show, MIME("text/plain"), Vec{2, T}((T(1), T(-0.5)))) ==
+                    "<2 x BFloat16>[1.0, -0.5]"
+                @test eval(Meta.parse(repr(x))) === x
+                @test reinterpret(Vec{8, UInt16}, x) === Vec(map(v -> reinterpret(UInt16, v), xs))
+                @test reinterpret(Vec{8, T}, reinterpret(Vec{8, UInt16}, x)) === x
+            end
+
+            @testset "arithmetic" begin
+                for op in (+, -, *, /, rem, min, max, copysign, flipsign)
+                    @test Tuple(op(x, y)) === map((a, b) -> ref(op, a, b), xs, ys)
+                    @test Tuple(op(x, T(2))) === map(a -> ref(op, a, T(2)), xs)
+                    @test Tuple(op(2, y)) === map(b -> ref(op, T(2), b), ys)
+                end
+                for op in (-, abs, abs2, floor, ceil, round, trunc, inv)
+                    @test Tuple(op(x)) === map(a -> ref(op, a), xs)
+                end
+                # `sign(Vec)` returns 0.0 instead of -0.0 for -0.0 (for all float types)
+                @test Tuple(sign(x)) == map(a -> ref(sign, a), xs)
+                sqrtabs(a) = sqrt(abs(a))
+                @test Tuple(sqrtabs(x)) === map(a -> ref(sqrtabs, a), xs)
+                @test Tuple(x^Int32(3)) === map(a -> ref(b -> b^3, a), xs)
+                @test Tuple(x^2) === map(a -> ref(b -> b^2, a), xs)
+                @test Tuple(fma(x, y, z)) === map((a, b, c) -> ref(fma, a, b, c), xs, ys, zs)
+                @test Tuple(muladd(x, y, z)) === map((a, b, c) -> ref(muladd, a, b, c), xs, ys, zs)
+                @test Tuple(@fastmath x + y) === map((a, b) -> ref(+, a, b), xs, ys)
+                for op in (signbit, isnan, isinf, isfinite, issubnormal)
+                    @test Tuple(op(x)) === map(op, xs)
+                end
+                special = Vec{4, T}((T(NaN), T(Inf), -T(Inf), reinterpret(T, 0x0001)))
+                @test Tuple(isnan(special)) === (true, false, false, false)
+                @test Tuple(isinf(special)) === (false, true, true, false)
+                @test Tuple(issubnormal(special)) === (false, false, false, true)
+                @test Tuple(eps(x)) === map(eps, xs)
+                @test eps(V8) === V8(eps(T))
+            end
+
+            @testset "elementary functions" begin
+                pos = abs(x) + T(0.5)
+                for op in (sin, cos, exp, exp2, log, log2, log10)
+                    rvec = Tuple(op(pos))
+                    rsca = map(a -> ref(op, a), Tuple(pos))
+                    @test typeof(rvec) === typeof(rsca)
+                    @test all(isapprox.(rvec, rsca; rtol=eps(T)))
+                end
+            end
+
+            @testset "comparisons and selection" begin
+                for op in (==, !=, <, <=, >, >=)
+                    @test Tuple(op(x, y)) === map(op, xs, ys)
+                end
+                @test Tuple(vifelse(x < y, x, y)) === map(min, xs, ys)
+            end
+
+            @testset "reductions" begin
+                v = V8(map(T, (1, 2, 3, 4, 5, 6, 7, 8)))
+                @test sum(v) === T(36)
+                @test prod(Vec{4, T}(map(T, (1, 2, 3, 4)))) === T(24)
+                @test maximum(x) === maximum(xs)
+                @test minimum(x) === minimum(xs)
+            end
+
+            @testset "conversions" begin
+                for S in (Float16, Float32, Float64)
+                    @test Tuple(convert(Vec{8, S}, x)) === map(S, xs)
+                    @test convert(V8, convert(Vec{8, S}, x)) === x
+                end
+                for S in (Int8, Int16, Int32, Int64)
+                    v = Vec{8, S}(ntuple(i -> S(i - 5), 8))
+                    @test Tuple(convert(V8, v)) === map(T, Tuple(v))
+                    @test convert(Vec{8, S}, convert(V8, v)) === v
+                end
+                for S in (UInt8, UInt16, UInt32, UInt64)
+                    v = Vec{8, S}(ntuple(i -> S(3i), 8))
+                    @test Tuple(convert(V8, v)) === map(T, Tuple(v))
+                    @test convert(Vec{8, S}, convert(V8, v)) === v
+                end
+                # Rounding Float32 to BFloat16
+                f = Vec{4, Float32}((1.3f0, -2.7f0, 1f-3, 3f5))
+                @test Tuple(convert(Vec{4, T}, f)) === map(T, Tuple(f))
+            end
+
+            @testset "memory access" begin
+                arr = T.(1:32)
+                @test vload(V8, arr, 3) === V8(ntuple(i -> T(i + 2), 8))
+                @test vloada(V8, arr, 1) === V8(ntuple(i -> T(i), 8))
+                out = zeros(T, 32)
+                vstore(x, out, 5)
+                @test out[5:12] == collect(xs)
+                mask = Vec{8, Bool}((true, false, true, false, true, true, false, false))
+                @test Tuple(vload(V8, arr, 1, mask)) === ntuple(i -> mask[i] ? T(i) : T(0), 8)
+                fill!(out, T(0))
+                vstore(x, out, 1, mask)
+                @test out[1:8] == [mask[i] ? xs[i] : T(0) for i in 1:8]
+                idx = Vec{4, Int}((1, 7, 3, 32))
+                @test vgather(arr, idx) === Vec{4, T}(map(T, (1, 7, 3, 32)))
+                fill!(out, T(0))
+                vscatter(Vec{4, T}(map(T, (5, 6, 7, 8))), out, idx)
+                @test out[[1, 7, 3, 32]] == T[5, 6, 7, 8]
+                @test shufflevector(x, y, Val((0, 8, 7, 15))) === Vec{4, T}((xs[1], ys[1], xs[8], ys[8]))
+            end
+
+            @testset "LLVM IR" begin
+                ir = llvm_ir(+, (x, y))
+                @test occursin("bfloat", ir)
+                @test occursin("fadd", ir)
+            end
         end
     end
 

@@ -47,7 +47,25 @@ store data into `Vector`s using SIMD.jl
 
 SIMD vectors are similar to small fixed-size arrays of "simple" types. These element types are supported:
 
-`Bool Int{8,16,32,64,128} UInt{8,16,32,64,128} Float{16,32,64}`
+`Bool Int{8,16,32,64,128} UInt{8,16,32,64,128} Float{16,32,64} BFloat16²`
+
+² `BFloat16` here means `Core.BFloat16`, which is the same type as
+[BFloat16s.jl](https://github.com/JuliaMath/BFloat16s.jl)'s `BFloat16` on these
+platforms. LLVM can generate code for vectors of it only on some architectures:
+x86_64 with Julia 1.12 or later, and aarch64 with Julia 1.13 or later. Elsewhere
+(e.g. i686, or older Julia versions) `Vec{N,BFloat16}` is not supported.
+`SIMD.SUPPORTS_BFLOAT16` tells whether it is. Load BFloat16s.jl to create and
+print `BFloat16` values:
+
+```Julia
+using SIMD, BFloat16s
+v = Vec{8,BFloat16}(ntuple(i -> BFloat16(i / 4), 8))
+w = muladd(v, v, v)
+f = convert(Vec{8,Float32}, w)
+```
+
+On CPUs without native `BFloat16` arithmetic, LLVM computes in `Float32` and
+rounds each result to `BFloat16`.
 
 The SIMD package provides the usual arithmetic and logical operations for SIMD vectors:
 
