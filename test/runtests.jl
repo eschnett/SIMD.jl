@@ -367,6 +367,18 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             vifelse(signbit(V4F64(v4f64)), V4F64(42), V4F64(v4f64))
         @test vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), 42) ===
             vifelse(signbit(V4F64(v4f64)), V4F64(v4f64), V4F64(42))
+        # Two scalars select into a vector of their promoted type
+        mask = signbit(V4F64(v4f64))
+        @test Tuple(vifelse(mask, 1.0, 2.0)) === map(b -> b ? 1.0 : 2.0, Tuple(mask))
+        @test @inferred(vifelse(mask, 1.0, 2.0)) === vifelse(mask, V4F64(1.0), V4F64(2.0))
+        @test @inferred(vifelse(mask, Int8(1), Int8(2))) ===
+            vifelse(mask, Vec{L4,Int8}(1), Vec{L4,Int8}(2))
+        @test @inferred(vifelse(mask, 1, 2.0)) === vifelse(mask, V4F64(1), V4F64(2.0))
+        @test @inferred(vifelse(mask, true, false)) === mask
+        @test @inferred(vifelse(mask, true, 2)) === vifelse(mask, Vec{L4,Int}(1), Vec{L4,Int}(2))
+        @static if VERSION >= v"1.8"
+            @test ifelse(mask, 1, 2.0) === vifelse(mask, 1, 2.0)
+        end
         for op in (fma, muladd)
             @test op(42, 42, V4F64(v4f64)) ===
                 op(V4F64(42), V4F64(42), V4F64(v4f64))
