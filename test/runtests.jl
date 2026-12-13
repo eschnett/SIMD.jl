@@ -515,8 +515,10 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         a = Vec{8, Int32}(0)
         @test all((@fastmath a + a) == a)
 
-        for (op, fast_op) in ((>, Base.FastMath.gt_fast), (>=, Base.FastMath.ge_fast),
-                              (!=, Base.FastMath.ne_fast))
+        # `gt_fast` and `ge_fast` exist only in Julia >= 1.10
+        for (op, fast_name) in ((>, :gt_fast), (>=, :ge_fast), (!=, :ne_fast))
+            isdefined(Base.FastMath, fast_name) || continue
+            fast_op = getfield(Base.FastMath, fast_name)
             @test Tuple(fast_op(v, 2.0)) === map(x -> op(x, 2.0), Tuple(v))
         end
         @test occursin("fcmp fast une", llvm_ir((x, y) -> @fastmath(x != y), (v, v)))
