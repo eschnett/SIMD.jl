@@ -203,6 +203,8 @@ vstore(xs, arr, i)
 ```
 The `vload` call reads a vector of size 4 from the array, i.e. it reads `arr[i:i+3]`. Similarly, the `vstore` call writes the vector `xs` to the four array elements `arr[i:i+3]`.
 
+The array can have any number of dimensions, as long as its elements are contiguous in memory (e.g. a `Matrix`, or a `view` of whole columns). The index `i` is then a linear index, and the elements are accessed in memory order: for a 4×8 `Matrix` `X`, `vload(Vec{4,Float64}, X, 2)` reads `X[2:4, 1]` and `X[1, 2]`. This also holds for the functions below that take an array and an index. (The indexing notation below takes Cartesian indices as well.)
+
 When the values to be read are stored in non-contiguous locations, the `vgather` function can be used to load them into a vector (so-called gather operation).
 
 ```Julia

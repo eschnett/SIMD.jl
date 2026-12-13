@@ -617,6 +617,70 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
     end
 
+    @testset "Load and store functions with multi-dimensional arrays" begin
+        # The functions take a linear index into arrays of any dimension (issue #97)
+        X = Float64.(reshape(1:32, 4, 8))
+        A3 = Int32.(reshape(1:24, 2, 3, 4))
+        Xv = view(copy(X), :, 2:3)      # a FastContiguousSubArray
+        @test Xv isa Base.FastContiguousSubArray
+        Xr = reinterpret(Float32, ComplexF32.(reshape(1:6, 3, 2), 0))
+        for a in (X, A3, Xv, Xr)
+            T = eltype(a)
+            V = Vec{4,T}
+            n = length(a)
+            mask = Vec(true, false, true, false)
+            for i in (1, 2, n - 3)
+                @test vload(V, a, i) === V(ntuple(k -> a[i + k - 1], 4))
+                @test vload(V, a, i, mask) === V(ntuple(k -> isodd(k) ? a[i + k - 1] : zero(T), 4))
+                @test vloadx(a, i, mask) === V((a[i], zero(T), a[i + 1], zero(T)))
+                @test vload_prefix(V, a, i, 3) === V((a[i], a[i + 1], a[i + 2], zero(T)))
+            end
+            # Aligned accesses need an index whose address is aligned to the vector size
+            aligned_index(a) = findfirst(i -> UInt(pointer(a, i)) % sizeof(V) == 0, 1:(n - 3))
+            ia = aligned_index(a)
+            @test ia !== nothing
+            @test vloada(V, a, ia) === vload(V, a, ia)
+            @test vloadnt(V, a, ia) === vload(V, a, ia)
+            @test @inbounds(vload(Vec{2,T}, a, n - 1)) === Vec{2,T}((a[n - 1], a[n]))
+            @test_throws BoundsError vload(V, a, n - 2)
+            @test_throws BoundsError vload(V, a, 0)
+            @test_throws ArgumentError vload(V, a, true)
+            idx = Vec(1, 3, n - 1, n)
+            @test vgather(a, idx) === V(ntuple(k -> a[idx[k]], 4))
+            @test vgather(a, convert(Vec{4,Int32}, idx)) === vgather(a, idx)
+            @test vgather(a, idx, mask) === V((a[1], zero(T), a[n - 1], zero(T)))
+            @test_throws BoundsError vgather(a, Vec(1, 2, 3, n + 1))
+
+            b = copy(a)
+            @test vstore(V(ntuple(T, 4)), b, 2) === b
+            @test b[1:5] == [a[1], 1, 2, 3, 4]
+            @test b[6:end] == a[6:end]
+            b = copy(a)
+            ib = aligned_index(b)
+            vstorea(V(ntuple(T, 4)), b, ib)
+            @test b[ib:(ib + 3)] == 1:4
+            b = copy(a)
+            vstore(V(ntuple(T, 4)), b, n - 3, mask)
+            @test b[n-3:n] == [1, a[n - 2], 3, a[n]]
+            b = copy(a)
+            vstorec(V(ntuple(T, 4)), b, 2, mask)
+            @test b[1:4] == [a[1], 1, 3, a[4]]
+            b = copy(a)
+            @test vstore_prefix(V(ntuple(T, 4)), b, n - 1, 2) === b
+            @test b[n-2:n] == [a[n - 2], 1, 2]
+            @test_throws BoundsError vstore(V(0), copy(a), n - 2)
+            b = copy(a)
+            vscatter(V(ntuple(T, 4)), b, idx)
+            @test b[[1, 3, n - 1, n]] == 1:4
+            b = copy(a)
+            vscatter(V(ntuple(T, 4)), b, idx, mask)
+            @test b[[1, 3, n - 1, n]] == [1, a[3], 3, a[n]]
+            @test_throws BoundsError vscatter(V(0), copy(a), Vec(1, 2, 3, n + 1))
+        end
+        # Non-contiguous arrays are not supported
+        @test_throws MethodError vload(Vec{2,Float64}, view(X, 1:2, 2:3), 1)
+    end
+
     @testset "Load and store with pointers" begin
         for T in [UInt16, Float64], bytes_per_vec in [32, 64]
             N = bytes_per_vec ÷ sizeof(T)
