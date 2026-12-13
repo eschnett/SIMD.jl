@@ -190,9 +190,10 @@ end
 @inline Base.isnan(v::Vec{<:Any, <:FloatingTypes}) = v != v
 @inline Base.isfinite(v::Vec{<:Any, <:FloatingTypes}) = v - v == zero(v)
 @inline Base.isinf(v::Vec{<:Any, <:FloatingTypes}) = !isnan(v) & !isfinite(v)
+# As in Base, zeros (including -0.0) and NaNs are returned unchanged
 @inline Base.sign(v1::Vec{N,T}) where {N,T} =
-    vifelse(v1 == zero(Vec{N,T}), zero(Vec{N,T}),
-            vifelse(v1 < zero(Vec{N,T}), -one(Vec{N,T}), one(Vec{N,T})))
+    vifelse(v1 < zero(Vec{N,T}), -one(Vec{N,T}),
+            vifelse(zero(Vec{N,T}) < v1, one(Vec{N,T}), v1))
 
 @inline Base.isnan(v::Vec{N, <:IntegerTypes}) where {N} = zero(Vec{N,Bool})
 @inline Base.isfinite(v::Vec{N, <:IntegerTypes}) where {N} = one(Vec{N, Bool})
