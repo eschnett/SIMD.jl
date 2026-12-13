@@ -55,6 +55,10 @@ Base.copy(v::Vec) = v
         elseif T2 <: FloatingTypes
             if sizeof(T1) < sizeof(T2)
                 return Vec(Intrinsics.fptrunc(Intrinsics.LVec{N, T1}, v.data))
+            elseif sizeof(T1) == sizeof(T2)
+                # Float16 <-> BFloat16: Float32 represents both exactly
+                vf = Intrinsics.fpext(Intrinsics.LVec{N, Float32}, v.data)
+                return Vec(Intrinsics.fptrunc(Intrinsics.LVec{N, T1}, vf))
             else
                 return Vec(Intrinsics.fpext(Intrinsics.LVec{N, T1}, v.data))
             end
@@ -176,6 +180,9 @@ Base.inv(v::Vec{N, T}) where {N, T<:FloatingTypes} = one(T) / v
 _unsigned(::Type{Float16}) = UInt16
 _unsigned(::Type{Float32}) = UInt32
 _unsigned(::Type{Float64}) = UInt64
+@static if SUPPORTS_BFLOAT16
+    _unsigned(::Type{BFloat16}) = UInt16
+end
 function Base.issubnormal(x::Vec{N, T}) where {N, T<:FloatingTypes}
     y = reinterpret(Vec{N, _unsigned(T)}, x)
     (y & Base.exponent_mask(T) == 0) & (y & Base.significand_mask(T) != 0)
@@ -348,6 +355,9 @@ end
 _signed(::Type{Float16}) = Int16
 _signed(::Type{Float32}) = Int32
 _signed(::Type{Float64}) = Int64
+@static if SUPPORTS_BFLOAT16
+    _signed(::Type{BFloat16}) = Int16
+end
 @inline Base.signbit(x::Vec{N, T}) where {N, T <:FloatingTypes} =
     signbit(reinterpret(Vec{N, _signed(T)}, x))
 

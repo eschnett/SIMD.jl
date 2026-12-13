@@ -33,6 +33,10 @@ const d = Dict{Type, String}(
     Float32      => "float",
     Float64      => "double",
 )
+@static if SIMD.SUPPORTS_BFLOAT16
+    import ..SIMD: BFloat16
+    d[BFloat16] = "bfloat"
+end
 # Add the Ptr translations
 # Julia <=1.11 (LLVM <=16) passes `Ptr{T}` as `i64`, Julia >=1.12 (LLVM >=17) passes them as `ptr`.
 # Use `argtoptr` e.g. as `%ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(d[T])>*`
@@ -48,9 +52,15 @@ end
 # to make the signatures smaller
 const LT{T} = Union{LVec{<:Any, T}, T}
 
-suffix(N::Integer, ::Type{Ptr{T}}) where {T} = "v$(N)p0$(T<:IntegerTypes ? "i" : "f")$(8*sizeof(T))"
-suffix(N::Integer, ::Type{T}) where {T}      = "v$(N)$(T<:IntegerTypes   ? "i" : "f")$(8*sizeof(T))"
-suffix(::Type{T}) where {T}                  = "$(T<:IntegerTypes        ? "i" : "f")$(8*sizeof(T))"
+# Element type part of an intrinsic name, e.g. "i32", "f64", "bf16"
+elsuffix(::Type{T}) where {T} = "$(T<:IntegerTypes ? "i" : "f")$(8*sizeof(T))"
+@static if SIMD.SUPPORTS_BFLOAT16
+    elsuffix(::Type{BFloat16}) = "bf16"
+end
+
+suffix(N::Integer, ::Type{Ptr{T}}) where {T} = "v$(N)p0$(elsuffix(T))"
+suffix(N::Integer, ::Type{T}) where {T}      = "v$(N)$(elsuffix(T))"
+suffix(::Type{T}) where {T}                  = elsuffix(T)
 
 dotit(f) = replace(string(f), "_" => ".")
 llvm_name(llvmf, N, T)                           = string("llvm", ".", dotit(llvmf), ".", suffix(N, T))
@@ -639,6 +649,20 @@ end
     )
 end
 
+
+@static if SIMD.SUPPORTS_BFLOAT16
+    # On aarch64 with SVE (e.g. Neoverse), LLVM cannot select masked loads and stores of
+    # `bfloat` vectors ("Cannot select: v8bf16 = masked_load"; LLVM 19 to 22). Perform them
+    # on `UInt16`, which has the same bits.
+    @inline maskedload(ptr::Ptr{BFloat16}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N} =
+        bitcast(LVec{N, BFloat16}, maskedload(Ptr{UInt16}(ptr), mask, al, te))
+    @inline maskedload(ptr::LLVMPtr{BFloat16, AS}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N, AS} =
+        bitcast(LVec{N, BFloat16}, maskedload(reinterpret(LLVMPtr{UInt16, AS}, ptr), mask, al, te))
+    @inline maskedstore(x::LVec{N, BFloat16}, ptr::Ptr{BFloat16}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N} =
+        maskedstore(bitcast(LVec{N, UInt16}, x), Ptr{UInt16}(ptr), mask, al, te)
+    @inline maskedstore(x::LVec{N, BFloat16}, ptr::LLVMPtr{BFloat16, AS}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N, AS} =
+        maskedstore(bitcast(LVec{N, UInt16}, x), reinterpret(LLVMPtr{UInt16, AS}, ptr), mask, al, te)
+end
 
 @generated function maskedexpandload(ptr::Ptr{T}, mask::LVec{N,Bool}) where {N, T}
     # TODO: Allow setting the passthru
