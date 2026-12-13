@@ -25,13 +25,26 @@ ContiguousSubArray{T,N,P,
                    L} = SubArray{T,N,P,I,L}
 
 """
+    ContiguousReshapedArray{T,N}
+
+Reshaped arrays whose parent stores its elements contiguously: a dense array, a
+contiguous view, or a reinterpretation of one of these, e.g.
+`vec(reinterpret(UInt8, A))` or `reshape(view(v, 1:16), 4, 4)`. Only this one
+level of wrapping is supported.
+"""
+ContiguousReshapedArray{T,N} = Base.ReshapedArray{T,N,<:Union{DenseArray, Base.FastContiguousSubArray,
+    Base.ReinterpretArray{<:Any,M,T2,A} where {A <: Union{DenseArray{T2,M},
+                                                         Base.FastContiguousSubArray{T2,M}}} where {M,T2}}}
+
+"""
     ContiguousArray{T,N}
 
 Array types with contiguous first dimension.
 """
 ContiguousArray{T,N} = Union{DenseArray{T,N}, ContiguousSubArray{T,N},
     Base.ReinterpretArray{T,N,T2,A} where {A <: Union{DenseArray{T2,N},
-                                                      ContiguousSubArray{T2,N}}} where {T2}}
+                                                      ContiguousSubArray{T2,N}}} where {T2},
+    ContiguousReshapedArray{T,N}}
 
 """
     FastContiguousArray{T,N}
@@ -40,7 +53,8 @@ This is the type of arrays that `pointer(A, i)` works.
 """
 FastContiguousArray{T,N} = Union{DenseArray{T,N}, Base.FastContiguousSubArray{T,N},
     Base.ReinterpretArray{T,N,T2,A} where {A <: Union{DenseArray{T2,N},
-                                                      Base.FastContiguousSubArray{T2,N}}} where {T2}}
+                                                      Base.FastContiguousSubArray{T2,N}}} where {T2},
+    ContiguousReshapedArray{T,N}}
 # https://github.com/eschnett/SIMD.jl/pull/40#discussion_r254131184
 # https://github.com/JuliaArrays/MappedArrays.jl/pull/24#issuecomment-460568978
 
@@ -416,6 +430,8 @@ Base.@propagate_inbounds _pointer(arr::Base.ReinterpretArray, i, I::Tuple{}) =
     pointer(arr, i)
 Base.@propagate_inbounds _pointer(arr::SubArray, i, I) =
     pointer(Base.unsafe_view(arr, 1, I...), i)
+Base.@propagate_inbounds _pointer(arr::ContiguousReshapedArray, i, I) =
+    pointer(arr, Base._sub2ind(axes(arr), i, I...))
 
 Base.@propagate_inbounds function Base.getindex(
         arr::ContiguousArray{T}, idx::VecRange{N},
