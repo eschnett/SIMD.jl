@@ -285,14 +285,15 @@ Base.@propagate_inbounds function _preprocessindices(arr, idx, args)
     return I, mask
 end
 
+# `_sub2ind`, not `LinearIndices`, which would check the bounds again (the callers check them)
 """
     _pointer(arr, i, I)
 Pointer to the element `arr[i, I...]`.
 """
 Base.@propagate_inbounds _pointer(arr::Union{Array, Base.ReinterpretArray}, i, I) =
-    pointer(arr, LinearIndices(arr)[i, I...])
+    pointer(arr, Base._sub2ind(axes(arr), i, I...))
 Base.@propagate_inbounds _pointer(arr::Base.FastContiguousSubArray, i, I) =
-    pointer(arr, (i, I...))
+    pointer(arr, Base._sub2ind(axes(arr), i, I...))
 Base.@propagate_inbounds _pointer(arr::Base.FastContiguousSubArray, i, I::Tuple{}) =
     pointer(arr, i)
 # must be separate methods to resolve ambiguity
