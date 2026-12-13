@@ -631,6 +631,28 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test [V4F64(v4f64), 1][2] === V4F64(1)
     end
 
+    @testset "Comparing vectors of different types" begin
+        # As for arithmetic operators, comparing two vectors of different element types or
+        # lengths is an error (`==` used to return `false`)
+        a = Vec{4,Int32}((1, 2, 3, 4))
+        b = Vec{4,Int64}((1, 2, 3, 4))
+        for op in (==, !=, <, <=, >, >=, +)
+            @test_throws MethodError op(a, b)
+            @test_throws MethodError op(Vec{2,Float32}(1), Vec{2,Float64}(1))
+            @test_throws MethodError op(Vec{2,Int}(1), Vec{4,Int}(1))
+        end
+        @test_throws MethodError isequal(a, b)
+        a2 = collect(1.0:2.0)
+        GC.@preserve a2 begin
+            p = pointer(a2)
+            @test_throws MethodError Vec((p, p)) == Vec((Ptr{Int}(p), Ptr{Int}(p)))
+        end
+        # Vectors of the same type, and a vector and a scalar, compare as before
+        @test (a == a) === Vec(true, true, true, true)
+        @test (a == 2) === Vec(false, true, false, false)
+        @test (b != 2) === Vec(true, false, true, true)
+    end
+
     @testset "Comparing tuples of Vecs" begin
         # `==` for Vecs returns a Vec{N,Bool}, so comparing collections of
         # Vecs throws a TypeError, for tuples as for arrays (#115)

@@ -659,6 +659,11 @@ for op in (:(Base.:(==)), :(Base.:<), :(Base.:<=))
     @eval @inline $op(x::T, y::Vec{N, T}) where {N, T <: PtrTypes} = $op(Vec{N, T}(x), y)
 end
 
+# Comparing two vectors of different types (element type or length) is an error, as for
+# arithmetic operators. Without this method, Base's generic `==` would return `false`. Two
+# vectors of the same type use the methods above, which are more specific.
+@inline Base.:(==)(x::Vec, y::Vec) = throw(MethodError(==, (x, y)))
+
 #####################
 # Ternary operators #
 #####################
