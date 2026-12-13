@@ -262,6 +262,14 @@ const BINARY_OPS = [
     (:(Base.:<)      , UIntTypes      , Intrinsics.icmp_ult),
     (:(Base.:<=)     , UIntTypes      , Intrinsics.icmp_ule),
 
+    # Pointers compare as unsigned addresses, as in Base
+    (:(Base.:(==))   , PtrTypes       , Intrinsics.icmp_eq),
+    (:(Base.:!=)     , PtrTypes       , Intrinsics.icmp_ne),
+    (:(Base.:>)      , PtrTypes       , Intrinsics.icmp_ugt),
+    (:(Base.:>=)     , PtrTypes       , Intrinsics.icmp_uge),
+    (:(Base.:<)      , PtrTypes       , Intrinsics.icmp_ult),
+    (:(Base.:<=)     , PtrTypes       , Intrinsics.icmp_ule),
+
     (:(Base.:(==))   , FloatingTypes , Intrinsics.fcmp_oeq),
     (:(Base.:!=)     , FloatingTypes , Intrinsics.fcmp_une),
     (:(Base.:>)      , FloatingTypes , Intrinsics.fcmp_ogt),
@@ -461,7 +469,8 @@ end
 # One method pair per operator, covering all element types it supports, keeps the
 # number of methods added to Base functions (and thus load time) down.
 const VECTORIZED_BINARY_OPS = Dict{Any, Any}()
-for (op, constraint) in [BINARY_OPS; [
+# Pointer vectors are not compared with scalar numbers
+for (op, constraint) in [filter(e -> e[2] !== PtrTypes, BINARY_OPS); [
         (:(Base.flipsign) , ScalarTypes),
         (:(Base.copysign) , ScalarTypes),
         (:(Base.signbit)  , ScalarTypes),

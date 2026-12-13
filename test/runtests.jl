@@ -679,6 +679,65 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
     end
 
+    @testset "Vectors of pointers" begin
+        a = collect(1.0:8.0)
+        GC.@preserve a begin
+            p = pointer(a)
+            pv = Vec((p, p + 8))
+            qv = Vec((p + 8, p + 8))
+            m = Vec(true, false)
+
+            # Construction, element access, select and shuffles
+            @test Tuple(Vec{2,Ptr{Float64}}(p)) === (p, p)
+            @test Tuple(Vec{2,Ptr{Float64}}(UInt(0))) === (Ptr{Float64}(0), Ptr{Float64}(0))
+            @test (pv[1], pv[2]) === (p, p + 8)
+            @test Tuple(Base.setindex(pv, p + 16, 1)) === (p + 16, p + 8)
+            @test Tuple(vifelse(m, pv, qv)) === (p, p + 8)
+            @test Tuple(shufflevector(pv, Val((1, 0)))) === (p + 8, p)
+            @test Tuple(shufflevector(pv, qv, Val((0, 3)))) === (p, p + 8)
+
+            # Comparisons are elementwise and compare addresses
+            @test (pv == qv) === Vec(false, true)
+            @test (pv != qv) === Vec(true, false)
+            @test (pv < qv) === Vec(true, false)
+            @test (pv <= qv) === Vec(true, true)
+            @test (pv > qv) === Vec(false, false)
+            @test (pv >= qv) === Vec(false, true)
+
+            # Reinterpretation to and from integers
+            u = reinterpret(Vec{2,UInt}, pv)
+            @test Tuple(u) === (UInt(p), UInt(p + 8))
+            @test reinterpret(Vec{2,Ptr{Float64}}, u) === pv
+            @test Tuple(reinterpret(Vec{2,Ptr{Int}}, pv)) === (Ptr{Int}(p), Ptr{Int}(p + 8))
+            @test reinterpret(Vec{2*sizeof(Int)÷4,UInt32}, pv) ===
+                reinterpret(Vec{2*sizeof(Int)÷4,UInt32}, u)
+
+            # Loads and stores of pointers
+            ps = [p, p + 8, p + 16, p + 24]
+            @test Tuple(vload(Vec{2,Ptr{Float64}}, ps, 2)) === (p + 8, p + 16)
+            @test vload(Vec{2,Ptr{Float64}}, ps, 1, m)[1] === p
+            qs = fill(Ptr{Float64}(0), 4)
+            vstore(pv, qs, 1)
+            vstore(qv, qs, 3, m)
+            @test qs == [p, p + 8, p + 8, Ptr{Float64}(0)]
+
+            # Gather through a vector of pointers
+            @test vgather(pv) === Vec(1.0, 2.0)
+        end
+
+        # GPU pointers
+        lp1 = reinterpret(Core.LLVMPtr{Float64,1}, UInt(0x1000))
+        lp2 = reinterpret(Core.LLVMPtr{Float64,1}, UInt(0x1008))
+        lv = Vec((lp1, lp2))
+        @test Tuple(Vec{2,Core.LLVMPtr{Float64,1}}(lp1)) === (lp1, lp1)
+        @test lv[2] === lp2
+        @test Tuple(vifelse(Vec(true, false), lv, Vec((lp2, lp1)))) === (lp1, lp1)
+        @test (lv == Vec((lp1, lp1))) === Vec(true, false)
+        @test (lv < Vec((lp2, lp2))) === Vec(true, false)
+        @test Tuple(reinterpret(Vec{2,UInt}, lv)) === (UInt(0x1000), UInt(0x1008))
+        @test reinterpret(Vec{2,Core.LLVMPtr{Float64,1}}, reinterpret(Vec{2,UInt}, lv)) === lv
+    end
+
     @testset "Prefix masks, loads and stores" begin
         for N in (1, 2, 3, 4, 7, 8, 16, 32, 64)
             for n in (typemin(Int), -1, 0, 1, N - 1, N, N + 1, typemax(Int))

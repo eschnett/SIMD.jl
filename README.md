@@ -51,6 +51,11 @@ SIMD vectors are similar to small fixed-size arrays of "simple" types. These ele
 
 `Int128` and `UInt128` are not supported as element types.
 
+Vectors of pointers (`Ptr{T}` and `Core.LLVMPtr{T,AS}`) support construction, element access,
+`vifelse`, shuffles, comparisons (of addresses), `reinterpret` to and from integer vectors,
+pointer arithmetic with integer vectors, and loads and stores from arrays of pointers. `vgather`
+and `vscatter` take a vector of pointers to access the elements they point to.
+
 ² `BFloat16` here means `Core.BFloat16`, which is the same type as
 [BFloat16s.jl](https://github.com/JuliaMath/BFloat16s.jl)'s `BFloat16` on these
 platforms. LLVM can generate code for vectors of it only on some architectures:
