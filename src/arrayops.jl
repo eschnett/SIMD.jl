@@ -88,7 +88,13 @@ end
     return nothing
 end
 
-# `a[idx[k], I...]`, for the lanes `k` that `mask` selects
+# `a[idx[k], I...]`, for the lanes `k` that `mask` selects; without a mask, for all lanes
+@inline function _checkbounds_lanes(a, idx::Vec{N}, ::Nothing, I...) where {N}
+    for k in 1:N
+        checkbounds(a, (@inbounds idx[k]), I...)
+    end
+    return nothing
+end
 @inline function _checkbounds_lanes(a, idx::Vec{N}, mask::Vec{N,Bool}, I...) where {N}
     inbounds = true
     for k in 1:N
@@ -211,7 +217,7 @@ end
 @inline vgather(ptrs::Vec{<:Any,<:AnyPtr{<:BScalarTypes}}, ::Nothing, aligned::Val = Val(false)) =
     vgather(ptrs, one(Vec{length(ptrs),Bool}), aligned)
 @propagate_inbounds function vgather(a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
-                                     mask::Vec{N,Bool}=one(Vec{N,Bool}),
+                                     mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                      ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
@@ -220,7 +226,7 @@ end
     end
 end
 @propagate_inbounds vgathera(a, idx, mask) = vgather(a, idx, mask, Val(true))
-@propagate_inbounds vgathera(a, idx::Vec{N}) where {N} = vgather(a, idx, one(Vec{N,Bool}), Val(true))
+@propagate_inbounds vgathera(a, idx::Vec{N}) where {N} = vgather(a, idx, nothing, Val(true))
 @propagate_inbounds vgathera(ptrs::Vec{N,<:AnyPtr{T}}, mask::Vec{N,Bool}) where {N,T} = vgather(ptrs, mask, Val(true))
 @propagate_inbounds vgathera(ptrs::Vec{N,<:AnyPtr{T}}) where {N,T} = vgather(ptrs, one(Vec{N,Bool}), Val(true))
 
@@ -235,7 +241,7 @@ end
                  ::Nothing, aligned::Val=Val(false)) where {N, T<:BScalarTypes} =
     vscatter(x, ptrs, one(Vec{N, Bool}), aligned)
 @propagate_inbounds function vscatter(x::Vec{N,T}, a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
-                                      mask::Vec{N,Bool}=one(Vec{N, Bool}),
+                                      mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                       ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
@@ -245,7 +251,7 @@ end
     return
 end
 @propagate_inbounds vscattera(x, a, idx, mask) = vscatter(x, a, idx, mask, Val(true))
-@propagate_inbounds vscattera(x, a, idx::Vec{N}) where {N}  = vscatter(x, a, idx, one(Vec{N,Bool}), Val(true))
+@propagate_inbounds vscattera(x, a, idx::Vec{N}) where {N}  = vscatter(x, a, idx, nothing, Val(true))
 @propagate_inbounds vscattera(x::Vec{N,T}, ptrs::Vec{N,<:AnyPtr{T}}, mask::Vec{N,Bool}) where {N,T} = vscatter(x, ptrs, mask, Val(true))
 @propagate_inbounds vscattera(x::Vec{N,T}, ptrs::Vec{N,<:AnyPtr{T}}) where {N,T} = vscatter(x, ptrs, one(Vec{N,Bool}), Val(true))
 
