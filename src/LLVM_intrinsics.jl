@@ -627,6 +627,20 @@ end
 end
 
 
+@static if SIMD.SUPPORTS_BFLOAT16
+    # On aarch64 with SVE (e.g. Neoverse), LLVM cannot select masked loads and stores of
+    # `bfloat` vectors ("Cannot select: v8bf16 = masked_load"; LLVM 19 to 22). Perform them
+    # on `UInt16`, which has the same bits.
+    @inline maskedload(ptr::Ptr{BFloat16}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N} =
+        bitcast(LVec{N, BFloat16}, maskedload(Ptr{UInt16}(ptr), mask, al, te))
+    @inline maskedload(ptr::LLVMPtr{BFloat16, AS}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N, AS} =
+        bitcast(LVec{N, BFloat16}, maskedload(reinterpret(LLVMPtr{UInt16, AS}, ptr), mask, al, te))
+    @inline maskedstore(x::LVec{N, BFloat16}, ptr::Ptr{BFloat16}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N} =
+        maskedstore(bitcast(LVec{N, UInt16}, x), Ptr{UInt16}(ptr), mask, al, te)
+    @inline maskedstore(x::LVec{N, BFloat16}, ptr::LLVMPtr{BFloat16, AS}, mask::LVec{N,Bool}, al::Val=Val(false), te::Val=Val(false)) where {N, AS} =
+        maskedstore(bitcast(LVec{N, UInt16}, x), reinterpret(LLVMPtr{UInt16, AS}, ptr), mask, al, te)
+end
+
 @generated function maskedexpandload(ptr::Ptr{T}, mask::LVec{N,Bool}) where {N, T}
     # TODO: Allow setting the passthru
     mod = """
