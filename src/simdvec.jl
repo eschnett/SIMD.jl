@@ -21,6 +21,18 @@ Base.copy(v::Vec) = v
 @inline Vec{N, T1}(v::Vec{N, T2}) where {N, T1<:Union{IntegerTypes, Ptr}, T2<:Union{IntegerTypes, Ptr}} =
     convert(Vec{N, T1}, v)
 
+# Promotion: a scalar promotes to a vector, and the element types promote as
+# for scalars. There is no rule if the promoted element type cannot be stored
+# in a `Vec`, or if the vector lengths differ.
+@inline _promote_vec(::Val{N}, ::Type{T}) where {N, T} = T <: VecTypes ? Vec{N, T} : Union{}
+Base.promote_rule(::Type{Vec{N, T1}}, ::Type{T2}) where {N, T1, T2<:BScalarTypes} =
+    _promote_vec(Val(N), promote_type(T1, T2))
+Base.promote_rule(::Type{Vec{N, T1}}, ::Type{Vec{N, T2}}) where {N, T1, T2} =
+    _promote_vec(Val(N), promote_type(T1, T2))
+
+# Converting a scalar converts it to the element type, which may throw an
+# `InexactError`, and broadcasts it
+@inline Base.convert(::Type{Vec{N,T}}, x::BScalarTypes) where {N,T} = Vec{N,T}(convert(T, x))
 @inline Base.convert(::Type{Vec{N,T}}, v::Vec{N,T}) where {N,T} = v
 @inline function Base.convert(::Type{Vec{N, T1}}, v::Vec{N, T2}) where {T1, T2, N}
     if T1 <: Ptr || T1 <: LLVMPtr
