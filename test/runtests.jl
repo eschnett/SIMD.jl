@@ -452,6 +452,30 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test op(V4F64(v4f64), 42, 42) ===
                 op(V4F64(v4f64), V4F64(42), V4F64(42))
         end
+
+        # promote_type, promote and convert
+        for (A, B, C) in (
+                (V4F64, Float64, V4F64), (V4F64, Int, V4F64),
+                (V8I32, Int32, V8I32), (V8I32, Int64, Vec{L8,Int64}),
+                (V8I32, Float32, Vec{L8,Float32}), (V8I32, Bool, V8I32),
+                (Vec{L4,Bool}, Bool, Vec{L4,Bool}),
+                (Vec{L4,Float32}, V4F64, V4F64),
+                (Vec{L4,UInt8}, Vec{L4,Int8}, Vec{L4,UInt8}))
+            @test promote_type(A, B) === C
+            @test promote_type(B, A) === C
+        end
+        # No vector type when the lengths differ or the elements can't promote
+        @test !(promote_type(V4F64, V8I32) <: Vec{L4})
+        @test !(promote_type(Vec{L4,Ptr{Int}}, Int) <: Vec)
+        @test @inferred(promote(V4F64(v4f64), 2)) === (V4F64(v4f64), V4F64(2))
+        @test @inferred(promote(2.5, V8I32(v8i32))) ===
+            (Vec{L8,Float64}(2.5), convert(Vec{L8,Float64}, V8I32(v8i32)))
+        @test @inferred(convert(V4F64, 3)) === V4F64(3.0)
+        @test @inferred(convert(Vec{L4,Int8}, 3)) === Vec{L4,Int8}(3)
+        @test_throws InexactError convert(Vec{L4,Int8}, 300)
+        @test_throws InexactError convert(Vec{L4,Int}, 1.5)
+        @test eltype([V4F64(v4f64), 1]) === V4F64
+        @test [V4F64(v4f64), 1][2] === V4F64(1)
     end
 
     @testset "Reduction operations" begin
