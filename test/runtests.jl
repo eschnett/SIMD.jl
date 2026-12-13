@@ -620,11 +620,15 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             for i in (1, 2, n - 3)
                 @test vload(V, a, i) === V(ntuple(k -> a[i + k - 1], 4))
                 @test vload(V, a, i, mask) === V(ntuple(k -> isodd(k) ? a[i + k - 1] : zero(T), 4))
-                @test vloadnt(V, a, i) === vload(V, a, i)
                 @test vloadx(a, i, mask) === V((a[i], zero(T), a[i + 1], zero(T)))
                 @test vload_prefix(V, a, i, 3) === V((a[i], a[i + 1], a[i + 2], zero(T)))
             end
-            @test vloada(V, a, 1) === vload(V, a, 1)
+            # Aligned accesses need an index whose address is aligned to the vector size
+            aligned_index(a) = findfirst(i -> UInt(pointer(a, i)) % sizeof(V) == 0, 1:(n - 3))
+            ia = aligned_index(a)
+            @test ia !== nothing
+            @test vloada(V, a, ia) === vload(V, a, ia)
+            @test vloadnt(V, a, ia) === vload(V, a, ia)
             @test @inbounds(vload(Vec{2,T}, a, n - 1)) === Vec{2,T}((a[n - 1], a[n]))
             @test_throws BoundsError vload(V, a, n - 2)
             @test_throws BoundsError vload(V, a, 0)
@@ -640,8 +644,9 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             @test b[1:5] == [a[1], 1, 2, 3, 4]
             @test b[6:end] == a[6:end]
             b = copy(a)
-            vstorea(V(ntuple(T, 4)), b, 1)
-            @test b[1:4] == 1:4
+            ib = aligned_index(b)
+            vstorea(V(ntuple(T, 4)), b, ib)
+            @test b[ib:(ib + 3)] == 1:4
             b = copy(a)
             vstore(V(ntuple(T, 4)), b, n - 3, mask)
             @test b[n-3:n] == [1, a[n - 2], 3, a[n]]
