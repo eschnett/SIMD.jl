@@ -759,6 +759,48 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test occursin("fcmp fast une", llvm_ir((x, y) -> @fastmath(x != y), (v, v)))
     end
 
+    @testset "Reshaped arrays" begin
+        # Reshaped arrays with a contiguous parent (#118)
+        lane = VecRange{4}(0)
+        m = reshape(collect(1.0:25.0), 5, 5)
+        GC.@preserve m begin
+            # The example from #118: a reshaped reinterpreted matrix
+            c = vec(reinterpret(UInt8, m))
+            bytes(x) = Vec{4,UInt8}(Tuple(reinterpret(UInt8, [x])[1:4]))
+            @test vload(Vec{4,UInt8}, c, 1) === bytes(1.0)
+            @test c[9 + lane] === bytes(2.0)
+            @test vload_prefix(Vec{4,UInt8}, c, 9, 2) === Vec{4,UInt8}((bytes(2.0)[1], bytes(2.0)[2], 0, 0))
+
+            # A reshaped contiguous view
+            w = vec(view(m, :, 2:3))
+            @test w isa Base.ReshapedArray
+            @test vload(Vec{4,Float64}, w, 1) === Vec(6.0, 7.0, 8.0, 9.0)
+            @test w[2 + lane] === Vec(7.0, 8.0, 9.0, 10.0)
+            @test vgather(w, Vec(1, 10)) === Vec(6.0, 15.0)
+            @test w[Vec(2, 3)] === Vec(7.0, 8.0)
+            vstore(Vec(0.0, 0.0, 0.0, 0.0), w, 3)
+            @test m[:, 2] == [6.0, 7.0, 0.0, 0.0, 0.0]
+            w[3 + lane] = Vec(8.0, 9.0, 10.0, 11.0)
+            @test m[:, 2:3] == reshape(6.0:15.0, 5, 2)
+            vscatter(Vec(-1.0, -2.0), w, Vec(1, 10))
+            @test (m[1, 2], m[5, 3]) === (-1.0, -2.0)
+            if is_checking_bounds
+                @test_throws BoundsError w[8 + lane]
+            end
+
+            # Multi-dimensional reshapes
+            rv = reshape(view(collect(1.0:20.0), 3:18), 4, 4)
+            @test rv[1 + lane, 2] === Vec(7.0, 8.0, 9.0, 10.0)
+            @test rv[1 + lane, 3, Vec(true, false, true, false)] === Vec(11.0, 0.0, 13.0, 0.0)
+            @test rv[Vec(1, 4), 3] === Vec(11.0, 14.0)
+            rr = reshape(reinterpret(UInt32, collect(UInt64(1):UInt64(8))), 4, 4)
+            @test rr[1 + lane, 2] === Vec{4,UInt32}((3, 0, 4, 0))
+        end
+
+        # A reshaped array whose parent is not contiguous is not supported
+        @test_throws MethodError vload(Vec{4,Float64}, reshape(view(m, 1:3, :), 15), 1)
+    end
+
     @testset "Gather and scatter function" begin
         for (arr, VT) in [(arri32, V8I32), (arrf64, V4F64)]
             arr .= 1:length(arr)
