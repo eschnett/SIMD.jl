@@ -262,6 +262,14 @@ const BINARY_OPS = [
     (:(Base.:<)      , UIntTypes      , Intrinsics.icmp_ult),
     (:(Base.:<=)     , UIntTypes      , Intrinsics.icmp_ule),
 
+    # Pointers compare as unsigned addresses, as in Base
+    (:(Base.:(==))   , PtrTypes       , Intrinsics.icmp_eq),
+    (:(Base.:!=)     , PtrTypes       , Intrinsics.icmp_ne),
+    (:(Base.:>)      , PtrTypes       , Intrinsics.icmp_ugt),
+    (:(Base.:>=)     , PtrTypes       , Intrinsics.icmp_uge),
+    (:(Base.:<)      , PtrTypes       , Intrinsics.icmp_ult),
+    (:(Base.:<=)     , PtrTypes       , Intrinsics.icmp_ule),
+
     (:(Base.:(==))   , FloatingTypes , Intrinsics.fcmp_oeq),
     (:(Base.:!=)     , FloatingTypes , Intrinsics.fcmp_une),
     (:(Base.:>)      , FloatingTypes , Intrinsics.fcmp_ogt),
@@ -461,7 +469,8 @@ end
 # One method pair per operator, covering all element types it supports, keeps the
 # number of methods added to Base functions (and thus load time) down.
 const VECTORIZED_BINARY_OPS = Dict{Any, Any}()
-for (op, constraint) in [BINARY_OPS; [
+# Pointer vectors are not compared with scalar numbers
+for (op, constraint) in [filter(e -> e[2] !== PtrTypes, BINARY_OPS); [
         (:(Base.flipsign) , ScalarTypes),
         (:(Base.copysign) , ScalarTypes),
         (:(Base.signbit)  , ScalarTypes),
@@ -492,6 +501,13 @@ for (op, constraint) in VECTORIZED_BINARY_OPS
             $op(x, Vec{N, T}(y))
         end
     end
+end
+
+# Pointer vectors compare with a single pointer of the same type (`!=`, `>` and `>=` use
+# Base's generic fallbacks, see `is_fallback_op`)
+for op in (:(Base.:(==)), :(Base.:<), :(Base.:<=))
+    @eval @inline $op(x::Vec{N, T}, y::T) where {N, T <: PtrTypes} = $op(x, Vec{N, T}(y))
+    @eval @inline $op(x::T, y::Vec{N, T}) where {N, T <: PtrTypes} = $op(Vec{N, T}(x), y)
 end
 
 #####################

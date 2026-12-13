@@ -35,7 +35,8 @@ else
 end
 const ScalarTypes   = Union{IntegerTypes, FloatingTypes}
 const BScalarTypes  = Union{BIntegerTypes, FloatingTypes}
-const VecTypes      = Union{BScalarTypes, Ptr, LLVMPtr}
+const PtrTypes      = Union{Ptr, LLVMPtr}
+const VecTypes      = Union{BScalarTypes, PtrTypes}
 include("LLVM_intrinsics.jl")
 include("simdvec.jl")
 include("arrayops.jl")

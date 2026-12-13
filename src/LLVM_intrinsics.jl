@@ -39,7 +39,7 @@ const d = Dict{Type, String}(
 end
 # Add the Ptr translations
 # Julia <=1.11 (LLVM <=16) passes `Ptr{T}` as `i64`, Julia >=1.12 (LLVM >=17) passes them as `ptr`.
-# Use `argtoptr` e.g. as `%ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(d[T])>*`
+# Use `argtoptr` e.g. as `%ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(llvm_type(T))>*`
 @static if VERSION >= v"1.12-DEV"
     const argtoptr = "bitcast"
     d[Ptr] = "ptr"
@@ -77,7 +77,11 @@ function llvm_type(::Type{T}) where {T}
     end
     throw(ArgumentError("type $T has no LLVM equivalent in SIMD.jl"))
 end
-llvm_type(::Type{LVec{N, T}}) where {N,T} = "<$N x $(d[T])>"
+# Pointers: `Ptr{T}` is `ptr` (Julia >=1.12) or `i64`, see `d[Ptr]` above;
+# `LLVMPtr{T,AS}` is `ptr addrspace(AS)` (Julia >=1.12) or `i8 addrspace(AS)*`
+llvm_type(::Type{<:Ptr}) = d[Ptr]
+llvm_type(::Type{LLVMPtr{T, AS}}) where {T, AS} = llvm_ptr(UInt8, AS)
+llvm_type(::Type{LVec{N, T}}) where {N,T} = "<$N x $(llvm_type(T))>"
 
 @static if VERSION >= v"1.12-DEV"
     llvm_ptr(T, AS) = "ptr addrspace($AS)"
@@ -360,18 +364,18 @@ for f in OVERFLOW_INTRINSICS
         end
 
         # Julia passes Tuple{[U]Int8, Bool} as [2 x i8] so we need to special case that scenario
-        ret_type = sizeof(T) == 1 ? "[2 x <$N x i8>]" : "{<$N x $(d[T])>, <$N x i8>}"
+        ret_type = sizeof(T) == 1 ? "[2 x <$N x i8>]" : "{<$N x $(llvm_type(T))>, <$N x i8>}"
 
         mod = """
-            declare {<$N x $(d[T])>, <$N x i1>} @$ff(<$N x $(d[T])>, <$N x $(d[T])>)
+            declare {<$N x $(llvm_type(T))>, <$N x i1>} @$ff(<$N x $(llvm_type(T))>, <$N x $(llvm_type(T))>)
 
-            define $ret_type @entry(<$N x $(d[T])>, <$N x $(d[T])>) #0 {
+            define $ret_type @entry(<$N x $(llvm_type(T))>, <$N x $(llvm_type(T))>) #0 {
             top:
-                %res = call {<$N x $(d[T])>, <$N x i1>} @$ff(<$N x $(d[T])> %0, <$N x $(d[T])> %1)
-                %plus     = extractvalue {<$N x $(d[T])>, <$N x i1>} %res, 0
-                %overflow = extractvalue {<$N x $(d[T])>, <$N x i1>} %res, 1
+                %res = call {<$N x $(llvm_type(T))>, <$N x i1>} @$ff(<$N x $(llvm_type(T))> %0, <$N x $(llvm_type(T))> %1)
+                %plus     = extractvalue {<$N x $(llvm_type(T))>, <$N x i1>} %res, 0
+                %overflow = extractvalue {<$N x $(llvm_type(T))>, <$N x i1>} %res, 1
                 %overflow_ext = zext <$(N) x i1> %overflow to <$(N) x i8>
-                %new_tuple   = insertvalue $ret_type undef,      <$N x $(d[T])> %plus,         0
+                %new_tuple   = insertvalue $ret_type undef,      <$N x $(llvm_type(T))> %plus,         0
                 %new_tuple_2 = insertvalue $ret_type %new_tuple, <$N x i8>      %overflow_ext, 1
                 ret $ret_type %new_tuple_2
             }
@@ -425,7 +429,7 @@ for flag in CMP_FLAGS_FLOAT
         fpflags = fp_str(F)
         fflag = $(QuoteNode(flag))
         s = """
-        %res = fcmp $(fpflags) $(fflag) <$(N) x $(d[T])> %0, %1
+        %res = fcmp $(fpflags) $(fflag) <$(N) x $(llvm_type(T))> %0, %1
         %resb = zext <$(N) x i1> %res to <$(N) x i8>
         ret <$(N) x i8> %resb
         """
@@ -438,10 +442,10 @@ end
 
 for flag in CMP_FLAGS_INT
     ftot = Symbol(string("icmp_", flag))
-    @eval @generated function $ftot(x::LVec{N, T}, y::LVec{N, T}) where {N, T <: IntegerTypes}
+    @eval @generated function $ftot(x::LVec{N, T}, y::LVec{N, T}) where {N, T <: Union{IntegerTypes, SIMD.PtrTypes}}
         fflag = $(QuoteNode(flag))
         s = """
-        %res = icmp $(fflag) <$(N) x $(d[T])> %0, %1
+        %res = icmp $(fflag) <$(N) x $(llvm_type(T))> %0, %1
         %resb = zext <$(N) x i1> %res to <$(N) x i8>
         ret <$(N) x i8> %resb
         """
@@ -460,8 +464,8 @@ end
 @generated function select(cond::LVec{N, Bool}, x::LVec{N, T}, y::LVec{N, T}) where {N, T}
     s = """
     %cond = trunc <$(N) x i8> %0 to <$(N) x i1>
-    %res = select <$N x i1> %cond, <$N x $(d[T])> %1, <$N x $(d[T])> %2
-    ret <$N x $(d[T])> %res
+    %res = select <$N x i1> %cond, <$N x $(llvm_type(T))> %1, <$N x $(llvm_type(T))> %2
+    ret <$N x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -496,9 +500,9 @@ temporal_str(temporal) = temporal ? ", !nontemporal !{i32 1}" : ""
 @generated function load(x::Type{LVec{N, T}}, ptr::Ptr{T},
                          ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, Al, Te}
     s = """
-    %ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(d[T])>*
-    %res = load <$N x $(d[T])>, <$N x $(d[T])>* %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
-    ret <$N x $(d[T])> %res
+    %ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(llvm_type(T))>*
+    %res = load <$N x $(llvm_type(T))>, <$N x $(llvm_type(T))>* %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
+    ret <$N x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -510,8 +514,8 @@ end
                          ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, AS, Al, Te}
     s = """
     %ptr = bitcast $(llvm_ptr(UInt8, AS)) %0 to $(llvm_ptr(LVec{N, T}, AS))
-    %res = load <$N x $(d[T])>, $(llvm_ptr(LVec{N, T}, AS)) %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
-    ret <$N x $(d[T])> %res
+    %res = load <$N x $(llvm_type(T))>, $(llvm_ptr(LVec{N, T}, AS)) %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
+    ret <$N x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -523,14 +527,14 @@ end
                                ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, Al, Te}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.load.$(suffix(N, T))(<$N x $(d[T])>*, i32, <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.load.$(suffix(N, T))(<$N x $(llvm_type(T))>*, i32, <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry($(d[Ptr]), <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry($(d[Ptr]), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
-            %ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(d[T])>*
-            %res = call <$N x $(d[T])> @llvm.masked.load.$(suffix(N, T))(<$N x $(d[T])>* %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(llvm_type(T))>*
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.load.$(suffix(N, T))(<$N x $(llvm_type(T))>* %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -545,14 +549,14 @@ end
                                ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, AS, Al, Te}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.load.$(suffix(N, T))($(llvm_ptr(LVec{N, T}, AS)), i32, <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.load.$(suffix(N, T))($(llvm_ptr(LVec{N, T}, AS)), i32, <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry($(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry($(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
             %ptr = bitcast $(llvm_ptr(UInt8, AS)) %0 to $(llvm_ptr(LVec{N, T}, AS))
-            %res = call <$N x $(d[T])> @llvm.masked.load.$(suffix(N, T))($(llvm_ptr(LVec{N, T}, AS)) %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.load.$(suffix(N, T))($(llvm_ptr(LVec{N, T}, AS)) %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -589,8 +593,8 @@ end
 @generated function store(x::LVec{N, T}, ptr::Ptr{T},
                           ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, Al, Te}
     s = """
-    %ptr = $argtoptr $(d[Ptr]) %1 to <$N x $(d[T])>*
-    store <$N x $(d[T])> %0, <$N x $(d[T])>* %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
+    %ptr = $argtoptr $(d[Ptr]) %1 to <$N x $(llvm_type(T))>*
+    store <$N x $(llvm_type(T))> %0, <$N x $(llvm_type(T))>* %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
     ret void
     """
     return :(
@@ -604,7 +608,7 @@ end
                           ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, AS, Al, Te}
     s = """
     %ptr = bitcast $(llvm_ptr(UInt8, AS)) %1 to $(llvm_ptr(LVec{N, T}, AS))
-    store <$N x $(d[T])> %0, $(llvm_ptr(LVec{N, T}, AS)) %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
+    store <$N x $(llvm_type(T))> %0, $(llvm_ptr(LVec{N, T}, AS)) %ptr, align $(n_align(Al, N, T)) $(temporal_str(Te))
     ret void
     """
     return :(
@@ -618,13 +622,13 @@ end
                                ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, Al, Te}
     # TODO: Allow setting the passthru
     mod = """
-        declare void @llvm.masked.store.$(suffix(N, T))(<$N x $(d[T])>, <$N x $(d[T])>*, i32, <$N x i1>)
+        declare void @llvm.masked.store.$(suffix(N, T))(<$N x $(llvm_type(T))>, <$N x $(llvm_type(T))>*, i32, <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, $(d[Ptr]), <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, $(d[Ptr]), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
-            %ptr = $argtoptr $(d[Ptr]) %1 to <$N x $(d[T])>*
-            call void @llvm.masked.store.$(suffix(N, T))(<$N x $(d[T])> %0, <$N x $(d[T])>* %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
+            %ptr = $argtoptr $(d[Ptr]) %1 to <$N x $(llvm_type(T))>*
+            call void @llvm.masked.store.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, <$N x $(llvm_type(T))>* %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
             ret void
         }
 
@@ -640,13 +644,13 @@ end
                                ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, AS, Al, Te}
     # TODO: Allow setting the passthru
     mod = """
-        declare void @llvm.masked.store.$(suffix(N, T))(<$N x $(d[T])>, $(llvm_ptr(LVec{N, T}, AS)), i32, <$N x i1>)
+        declare void @llvm.masked.store.$(suffix(N, T))(<$N x $(llvm_type(T))>, $(llvm_ptr(LVec{N, T}, AS)), i32, <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, $(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, $(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
             %ptr = bitcast $(llvm_ptr(UInt8, AS)) %1 to $(llvm_ptr(LVec{N, T}, AS))
-            call void @llvm.masked.store.$(suffix(N, T))(<$N x $(d[T])> %0, $(llvm_ptr(LVec{N, T}, AS)) %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
+            call void @llvm.masked.store.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, $(llvm_ptr(LVec{N, T}, AS)) %ptr, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
             ret void
         }
 
@@ -676,14 +680,14 @@ end
 @generated function maskedexpandload(ptr::Ptr{T}, mask::LVec{N,Bool}) where {N, T}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.expandload.$(suffix(N, T))($(d[T])*, <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.expandload.$(suffix(N, T))($(llvm_type(T))*, <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry($(d[Ptr]), <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry($(d[Ptr]), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
-            %ptr = $argtoptr $(d[Ptr]) %0 to $(d[T])*
-            %res = call <$N x $(d[T])> @llvm.masked.expandload.$(suffix(N, T))($(d[T])* %ptr, <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %ptr = $argtoptr $(d[Ptr]) %0 to $(llvm_type(T))*
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.expandload.$(suffix(N, T))($(llvm_type(T))* %ptr, <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -697,14 +701,14 @@ end
 @generated function maskedexpandload(ptr::LLVMPtr{T, AS}, mask::LVec{N,Bool}) where {N, T, AS}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.expandload.$(suffix(N, T))($(llvm_ptr(T, AS)), <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.expandload.$(suffix(N, T))($(llvm_ptr(T, AS)), <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry($(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry($(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
             %ptr = bitcast $(llvm_ptr(UInt8, AS)) %0 to $(llvm_ptr(T, AS))
-            %res = call <$N x $(d[T])> @llvm.masked.expandload.$(suffix(N, T))($(llvm_ptr(T, AS)) %ptr, <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.expandload.$(suffix(N, T))($(llvm_ptr(T, AS)) %ptr, <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -719,13 +723,13 @@ end
 @generated function maskedcompressstore(x::LVec{N, T}, ptr::Ptr{T},
                                         mask::LVec{N,Bool}) where {N, T}
     mod = """
-        declare void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(d[T])>, $(d[T])*, <$N x i1>)
+        declare void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(llvm_type(T))>, $(llvm_type(T))*, <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, $(d[Ptr]), <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, $(d[Ptr]), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
-            %ptr = $argtoptr $(d[Ptr]) %1 to $(d[T])*
-            call void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(d[T])> %0, $(d[T])* %ptr, <$N x i1> %mask)
+            %ptr = $argtoptr $(d[Ptr]) %1 to $(llvm_type(T))*
+            call void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, $(llvm_type(T))* %ptr, <$N x i1> %mask)
             ret void
         }
 
@@ -740,13 +744,13 @@ end
 @generated function maskedcompressstore(x::LVec{N, T}, ptr::LLVMPtr{T, AS},
                                         mask::LVec{N,Bool}) where {N, T, AS}
     mod = """
-        declare void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(d[T])>, $(llvm_ptr(T, AS)), <$N x i1>)
+        declare void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(llvm_type(T))>, $(llvm_ptr(T, AS)), <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, $(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, $(llvm_ptr(UInt8, AS)), <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
             %ptr = bitcast $(llvm_ptr(UInt8, AS)) %1 to $(llvm_ptr(T, AS))
-            call void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(d[T])> %0, $(llvm_ptr(T, AS)) %ptr, <$N x i1> %mask)
+            call void @llvm.masked.compressstore.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, $(llvm_ptr(T, AS)) %ptr, <$N x i1> %mask)
             ret void
         }
 
@@ -767,14 +771,14 @@ end
                                  mask::LVec{N,Bool}, ::Val{Al}=Val(false)) where {N, T, Al}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.gather.$(suffix(N, T))(<$N x $(d[T])*>, i32, <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_type(T))*>, i32, <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry(<$N x $(d[Ptr])>, <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry(<$N x $(d[Ptr])>, <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
-            %ptrs = $argtoptr <$N x $(d[Ptr])> %0 to <$N x $(d[T])*>
-            %res = call <$N x $(d[T])> @llvm.masked.gather.$(suffix(N, T))(<$N x $(d[T])*> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %ptrs = $argtoptr <$N x $(d[Ptr])> %0 to <$N x $(llvm_type(T))*>
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_type(T))*> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -789,14 +793,14 @@ end
                                  mask::LVec{N,Bool}, ::Val{Al}=Val(false)) where {N, T, AS, Al}
     # TODO: Allow setting the passthru
     mod = """
-        declare <$N x $(d[T])> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_ptr(T, AS))>, i32, <$N x i1>, <$N x $(d[T])>)
+        declare <$N x $(llvm_type(T))> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_ptr(T, AS))>, i32, <$N x i1>, <$N x $(llvm_type(T))>)
 
-        define <$N x $(d[T])> @entry(<$N x $(llvm_ptr(UInt8, AS))>, <$(N) x i8>) #0 {
+        define <$N x $(llvm_type(T))> @entry(<$N x $(llvm_ptr(UInt8, AS))>, <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %1 to <$(N) x i1>
             %ptrs = bitcast <$N x $(llvm_ptr(UInt8, AS))> %0 to <$N x $(llvm_ptr(T, AS))>
-            %res = call <$N x $(d[T])> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_ptr(T, AS))> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(d[T])> zeroinitializer)
-            ret <$N x $(d[T])> %res
+            %res = call <$N x $(llvm_type(T))> @llvm.masked.gather.$(suffix(N, T))(<$N x $(llvm_ptr(T, AS))> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask, <$N x $(llvm_type(T))> zeroinitializer)
+            ret <$N x $(llvm_type(T))> %res
         }
 
         attributes #0 = { alwaysinline }
@@ -811,13 +815,13 @@ end
 @generated function maskedscatter(x::LVec{N, T}, ptrs::LVec{N, Ptr{T}},
                                   mask::LVec{N,Bool}, ::Val{Al}=Val(false)) where {N, T, Al}
     mod = """
-        declare void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(d[T])>, <$N x $(d[T])*>, i32, <$N x i1>)
+        declare void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(llvm_type(T))>, <$N x $(llvm_type(T))*>, i32, <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, <$N x $(d[Ptr])>, <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, <$N x $(d[Ptr])>, <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
-            %ptrs = $argtoptr <$N x $(d[Ptr])> %1 to <$N x $(d[T])*>
-            call void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(d[T])> %0, <$N x $(d[T])*> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
+            %ptrs = $argtoptr <$N x $(d[Ptr])> %1 to <$N x $(llvm_type(T))*>
+            call void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, <$N x $(llvm_type(T))*> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
             ret void
         }
 
@@ -832,13 +836,13 @@ end
 @generated function maskedscatter(x::LVec{N, T}, ptrs::LVec{N, LLVMPtr{T, AS}},
                                   mask::LVec{N,Bool}, ::Val{Al}=Val(false)) where {N, T, AS, Al}
     mod = """
-        declare void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(d[T])>, <$N x $(llvm_ptr(T, AS))>, i32, <$N x i1>)
+        declare void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(llvm_type(T))>, <$N x $(llvm_ptr(T, AS))>, i32, <$N x i1>)
 
-        define void @entry(<$N x $(d[T])>, <$N x $(llvm_ptr(UInt8, AS))>, <$(N) x i8>) #0 {
+        define void @entry(<$N x $(llvm_type(T))>, <$N x $(llvm_ptr(UInt8, AS))>, <$(N) x i8>) #0 {
         top:
             %mask = trunc <$(N) x i8> %2 to <$(N) x i1>
             %ptrs = bitcast <$N x $(llvm_ptr(UInt8, AS))> %1 to <$N x $(llvm_ptr(T, AS))>
-            call void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(d[T])> %0, <$N x $(llvm_ptr(T, AS))> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
+            call void @llvm.masked.scatter.$(suffix(N, T))(<$N x $(llvm_type(T))> %0, <$N x $(llvm_ptr(T, AS))> %ptrs, i32 $(n_align(Al, N, T)), <$N x i1> %mask)
             ret void
         }
 
@@ -857,8 +861,8 @@ end
 
 @generated function extractelement(x::LVec{N, T}, i::I) where {N, T, I <: IntegerTypes}
     s = """
-    %3 = extractelement <$N x $(d[T])> %0, $(d[I]) %1
-    ret $(d[T]) %3
+    %3 = extractelement <$N x $(llvm_type(T))> %0, $(llvm_type(I)) %1
+    ret $(llvm_type(T)) %3
     """
     return :(
         $(Expr(:meta, :inline));
@@ -868,8 +872,8 @@ end
 
 @generated function insertelement(x::LVec{N, T}, v::T, i::IntegerTypes) where {N, T}
     s = """
-    %4 = insertelement <$N x $(d[T])> %0, $(d[T]) %1, $(d[i]) %2
-    ret <$N x $(d[T])> %4
+    %4 = insertelement <$N x $(llvm_type(T))> %0, $(llvm_type(T)) %1, $(llvm_type(i)) %2
+    ret <$N x $(llvm_type(T))> %4
     """
     return :(
         $(Expr(:meta, :inline));
@@ -882,8 +886,8 @@ _shuffle_vec(I) = join((string("i32 ", i == :undef ? "undef" : Int32(i::Integer)
     shfl = _shuffle_vec(I)
     M = length(I)
     s = """
-    %res = shufflevector <$N x $(d[T])> %0, <$N x $(d[T])> %1, <$M x i32> <$shfl>
-    ret <$M x $(d[T])> %res
+    %res = shufflevector <$N x $(llvm_type(T))> %0, <$N x $(llvm_type(T))> %1, <$M x i32> <$shfl>
+    ret <$M x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -895,8 +899,8 @@ end
     shfl = _shuffle_vec(I)
     M = length(I)
     s = """
-    %res = shufflevector <$(N) x $(d[T])> %0, <$N x $(d[T])> undef, <$M x i32> <$shfl>
-    ret <$M x $(d[T])> %res
+    %res = shufflevector <$(N) x $(llvm_type(T))> %0, <$N x $(llvm_type(T))> undef, <$M x i32> <$shfl>
+    ret <$M x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -906,9 +910,9 @@ end
 
 @generated function constantvector(v::T, y::Type{LVec{N, T}}) where {N, T}
     s = """
-    %2 = insertelement <$N x $(d[T])> undef, $(d[T]) %0, i32 0
-    %res = shufflevector <$N x $(d[T])> %2, <$N x $(d[T])> undef, <$N x i32> zeroinitializer
-    ret <$N x $(d[T])> %res
+    %2 = insertelement <$N x $(llvm_type(T))> undef, $(llvm_type(T)) %0, i32 0
+    %res = shufflevector <$N x $(llvm_type(T))> %2, <$N x $(llvm_type(T))> undef, <$N x i32> zeroinitializer
+    ret <$N x $(llvm_type(T))> %res
     """
     return :(
         $(Expr(:meta, :inline));
@@ -943,8 +947,8 @@ for (fs, c) in zip([CAST_SIZE_CHANGE_FLOAT, CAST_SIZE_CHANGE_INT],
             end
             ff = $(QuoteNode(f))
             s = """
-            %2 = $ff <$(N) x $(d[T1])> %0 to <$(N) x $(d[T2])>
-            ret <$(N) x $(d[T2])> %2
+            %2 = $ff <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_type(T2))>
+            ret <$(N) x $(llvm_type(T2))> %2
             """
             return :(
                 $(Expr(:meta, :inline));
@@ -970,8 +974,8 @@ for (fs, (from, to)) in zip([CONVERSION_FLOAT_TO_INT,       CONVERSION_INT_TO_FL
         @eval @generated function $f(::Type{LVec{N, T2}}, x::LVec{N, T1}) where {N, T1 <: $from, T2 <: $to}
             ff = $(QuoteNode(f))
             s = """
-            %2 = $ff <$(N) x $(d[T1])> %0 to <$(N) x $(d[T2])>
-            ret <$(N) x $(d[T2])> %2
+            %2 = $ff <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_type(T2))>
+            ret <$(N) x $(llvm_type(T2))> %2
             """
             return :(
                 $(Expr(:meta, :inline));
@@ -984,7 +988,7 @@ end
 @generated function inttoptr(::Type{LVec{N, Ptr{T2}}}, x::LVec{N, T1}) where {N, T1 <: IntegerTypes, T2 <: Union{IntegerTypes, FloatingTypes}}
     convert = VERSION >= v"1.12-DEV" ? "inttoptr" : "bitcast"
     s = """
-    %2 = $convert <$(N) x $(d[T1])> %0 to <$(N) x $(d[Ptr])>
+    %2 = $convert <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(d[Ptr])>
     ret <$(N) x $(d[Ptr])> %2
     """
     return :(
@@ -995,7 +999,7 @@ end
 
 @generated function inttoptr(::Type{LVec{N, LLVMPtr{T2, AS}}}, x::LVec{N, T1}) where {N, T1 <: IntegerTypes, T2 <: Union{IntegerTypes, FloatingTypes}, AS}
     s = """
-    %2 = inttoptr <$(N) x $(d[T1])> %0 to <$(N) x $(llvm_ptr(UInt8, AS))>
+    %2 = inttoptr <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_ptr(UInt8, AS))>
     ret <$(N) x $(llvm_ptr(UInt8, AS))> %2
     """
     return :(
@@ -1007,8 +1011,8 @@ end
 @generated function ptrtoint(::Type{LVec{N, T2}}, x::LVec{N, Ptr{T1}}) where {N, T1 <: Union{IntegerTypes, FloatingTypes}, T2 <: IntegerTypes}
     convert = VERSION >= v"1.12-DEV" ? "ptrtoint" : "bitcast"
     s = """
-    %2 = $convert <$(N) x $(d[Ptr])> %0 to <$(N) x $(d[T2])>
-    ret <$(N) x $(d[T2])> %2
+    %2 = $convert <$(N) x $(d[Ptr])> %0 to <$(N) x $(llvm_type(T2))>
+    ret <$(N) x $(llvm_type(T2))> %2
     """
     return :(
         $(Expr(:meta, :inline));
@@ -1018,8 +1022,8 @@ end
 
 @generated function ptrtoint(::Type{LVec{N, T2}}, x::LVec{N, LLVMPtr{T1, AS}}) where {N, T1 <: Union{IntegerTypes, FloatingTypes}, T2 <: IntegerTypes, AS}
     s = """
-    %2 = ptrtoint <$(N) x $(llvm_ptr(UInt8, AS))> %0 to <$(N) x $(d[T2])>
-    ret <$(N) x $(d[T2])> %2
+    %2 = ptrtoint <$(N) x $(llvm_ptr(UInt8, AS))> %0 to <$(N) x $(llvm_type(T2))>
+    ret <$(N) x $(llvm_type(T2))> %2
     """
     return :(
         $(Expr(:meta, :inline));
@@ -1036,15 +1040,37 @@ end
     if sT1 != sT2
         return :(throw(ArgumentError(("size of conversion type ($($T1): $($sT1)) must be equal to the vector type ($($T2): $($sT2))"))))
     end
-    s = """
-    %2 = bitcast $(llvm_type(T2)) %0 to $(llvm_type(T1))
-    ret $(llvm_type(T1)) %2
-    """
+    # LLVM cannot bitcast between pointers and integers: convert pointers to
+    # integers of the same size first, and back afterwards
+    int2, int1 = llvm_inttype(T2), llvm_inttype(T1)
+    lines = String[]
+    if needs_ptrtoint(T2)
+        push!(lines, "%a = ptrtoint $(llvm_type(T2)) %0 to $int2")
+    else
+        push!(lines, "%a = bitcast $(llvm_type(T2)) %0 to $int2")
+    end
+    push!(lines, "%b = bitcast $int2 %a to $int1")
+    if needs_ptrtoint(T1)
+        push!(lines, "%c = inttoptr $int1 %b to $(llvm_type(T1))")
+    else
+        push!(lines, "%c = bitcast $int1 %b to $(llvm_type(T1))")
+    end
+    push!(lines, "ret $(llvm_type(T1)) %c")
+    s = join(lines, "\n")
     return :(
         $(Expr(:meta, :inline));
         Base.llvmcall($s, T1, Tuple{T2}, x)
     )
 end
+# The integer type of the same size as a scalar or vector type
+llvm_inttype(::Type{T}) where {T} = "i$(8 * sizeof(T))"
+llvm_inttype(::Type{LVec{N, T}}) where {N, T} = "<$N x i$(8 * sizeof(T))>"
+# Whether LLVM represents the elements of a type as pointers, which need
+# `ptrtoint`/`inttoptr` to convert to integers. Before Julia 1.12, `Ptr` is
+# represented as an integer.
+needs_ptrtoint(::Type{T}) where {T} =
+    T <: LLVMPtr || (VERSION >= v"1.12-DEV" && T <: Ptr)
+needs_ptrtoint(::Type{LVec{N, T}}) where {N, T} = needs_ptrtoint(T)
 
 ###########
 # Bitmask #
@@ -1106,12 +1132,12 @@ for (fs, c) in zip([HORZ_REDUCTION_OPS_FLOAT, HORZ_REDUCTION_OPS_INT],
         @eval @generated function $f_red(x::LVec{N, T}) where {N,T<:$c}
             ff = llvm_name(string(horizontal_reduction_prefix, $(QuoteNode(f))), N, T)
             mod = """
-                declare $(d[T]) @$ff(<$N x $(d[T])>)
+                declare $(llvm_type(T)) @$ff(<$N x $(llvm_type(T))>)
 
-                define $(d[T]) @entry(<$N x $(d[T])>) #0 {
+                define $(llvm_type(T)) @entry(<$N x $(llvm_type(T))>) #0 {
                 top:
-                    %res = call $(d[T]) @$ff(<$N x $(d[T])> %0)
-                    ret $(d[T]) %res
+                    %res = call $(llvm_type(T)) @$ff(<$N x $(llvm_type(T))> %0)
+                    ret $(llvm_type(T)) %res
                 }
 
                 attributes #0 = { alwaysinline }
@@ -1134,12 +1160,12 @@ for (f, neutral) in [(:fadd, "0.0"), (:fmul, "1.0")]
         fpflags = fp_str(F)
         ff = llvm_name(string(horizontal_reduction_2arg_prefix, $(QuoteNode(f))), N, T)
         mod = """
-            declare $(d[T]) @$ff($(d[T]), <$N x $(d[T])>)
+            declare $(llvm_type(T)) @$ff($(llvm_type(T)), <$N x $(llvm_type(T))>)
 
-            define $(d[T]) @entry(<$N x $(d[T])>) #0 {
+            define $(llvm_type(T)) @entry(<$N x $(llvm_type(T))>) #0 {
             top:
-                %res = call $(fpflags) $(d[T]) @$ff($(d[T]) $($neutral), <$N x $(d[T])> %0)
-                ret $(d[T]) %res
+                %res = call $(fpflags) $(llvm_type(T)) @$ff($(llvm_type(T)) $($neutral), <$N x $(llvm_type(T))> %0)
+                ret $(llvm_type(T)) %res
             }
 
             attributes #0 = { alwaysinline }
@@ -1192,7 +1218,7 @@ end
 
 @generated function add_ptr(ptr::LLVMPtr{T, AS}, i::LVec{N, I}) where {T, AS, N, I <: IntegerTypes}
     s = """
-    %res = getelementptr i8, $(llvm_ptr(UInt8, AS)) %0, <$(N) x $(d[I])> %1
+    %res = getelementptr i8, $(llvm_ptr(UInt8, AS)) %0, <$(N) x $(llvm_type(I))> %1
     ret <$(N) x $(llvm_ptr(UInt8, AS))> %res
     """
     return :(
@@ -1203,7 +1229,7 @@ end
 
 @generated function add_ptr(ptr::LVec{N, LLVMPtr{T, AS}}, i::I) where {T, AS, N, I <: IntegerTypes}
     s = """
-    %res = getelementptr i8, <$(N) x $(llvm_ptr(UInt8, AS))> %0, $(d[I]) %1
+    %res = getelementptr i8, <$(N) x $(llvm_ptr(UInt8, AS))> %0, $(llvm_type(I)) %1
     ret <$(N) x $(llvm_ptr(UInt8, AS))> %res
     """
     return :(
@@ -1214,7 +1240,7 @@ end
 
 @generated function add_ptr(ptr::LVec{N, LLVMPtr{T, AS}}, i::LVec{N, I}) where {T, AS, N, I <: IntegerTypes}
     s = """
-    %res = getelementptr i8, <$(N) x $(llvm_ptr(UInt8, AS))> %0, <$(N) x $(d[I])> %1
+    %res = getelementptr i8, <$(N) x $(llvm_ptr(UInt8, AS))> %0, <$(N) x $(llvm_type(I))> %1
     ret <$(N) x $(llvm_ptr(UInt8, AS))> %res
     """
     return :(
