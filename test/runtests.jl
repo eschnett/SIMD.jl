@@ -9,6 +9,9 @@ const FLOAT_TYPES = test_bfloat16 ? (Float16, BFloat16, Float32, Float64) : (Flo
 
 using Base: setindex
 
+# A primitive type that is not one of Julia's own, like `UInt256` from BitIntegers.jl
+primitive type TestUInt256 256 end
+
 """
     llvm_ir(f, args) :: String
 
@@ -74,6 +77,16 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test reinterpret(Int64, reinterpret(Vec{4, Int16}, x)) == x
 
         @test all(Tuple(convert(Vec{8, Float64}, v)) .== Tuple(v))
+
+        # Reinterpret to and from other primitive types
+        w = Vec{32, UInt8}(ntuple(i -> UInt8(i), 32))
+        y = @inferred reinterpret(TestUInt256, w)
+        @test y isa TestUInt256
+        @test reinterpret(NTuple{32, UInt8}, y) === ntuple(i -> UInt8(i), 32)
+        @test reinterpret(Vec{32, UInt8}, y) === w
+        @test reinterpret(Vec{4, UInt64}, reinterpret(TestUInt256, reinterpret(Vec{4, UInt64}, w))) ===
+            reinterpret(Vec{4, UInt64}, w)
+        @test @inferred(reinterpret(UInt128, Vec{2, UInt64}((1, 2)))) === UInt128(2) << 64 | 1
     end
 
     @testset "convert(target_type, source)" begin

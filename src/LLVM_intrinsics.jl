@@ -67,7 +67,16 @@ llvm_name(llvmf, N, T)                           = string("llvm", ".", dotit(llv
 llvm_name(llvmf, ::Type{LVec{N, T}}) where {N,T} = string("llvm", ".", dotit(llvmf), ".", suffix(N, T))
 llvm_name(llvmf, ::Type{T}) where {T}            = string("llvm", ".", dotit(llvmf), ".", suffix(T))
 
-llvm_type(::Type{T}) where {T}            = d[T]
+function llvm_type(::Type{T}) where {T}
+    typ = get(d, T, nothing)
+    typ === nothing || return typ
+    # Julia passes other primitive types (e.g. `UInt256` from BitIntegers.jl)
+    # to LLVM as integers of the same size. Pointers are handled separately.
+    if isprimitivetype(T) && !(T <: Union{Ptr, LLVMPtr})
+        return "i$(8 * sizeof(T))"
+    end
+    throw(ArgumentError("type $T has no LLVM equivalent in SIMD.jl"))
+end
 llvm_type(::Type{LVec{N, T}}) where {N,T} = "<$N x $(d[T])>"
 
 @static if VERSION >= v"1.12-DEV"
