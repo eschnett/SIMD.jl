@@ -514,6 +514,64 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         end
     end
 
+    @testset "Prefix masks, loads and stores" begin
+        for N in (1, 2, 3, 4, 7, 8, 16, 32, 64)
+            for n in (typemin(Int), -1, 0, 1, N - 1, N, N + 1, typemax(Int))
+                @test Tuple(prefix_mask(Val(N), n)) === ntuple(i -> i <= n, N)
+            end
+        end
+        @test prefix_mask(Val(4), Int8(2)) === Vec(true, true, false, false)
+        @test prefix_mask(Val(4), UInt8(3)) === Vec(true, true, true, false)
+        @test prefix_mask(Val(4), typemax(UInt64)) === Vec(true, true, true, true)
+        @test prefix_mask(Val(4), Int128(-1)) === Vec(false, false, false, false)
+
+        # Only the first `n` elements are read or written
+        T = Float32
+        N = 8
+        x = Vec(ntuple(T, N))
+        for n in (typemin(Int), -1, 0, 1, 3, N, N + 1), P in (Ptr{T}, Core.LLVMPtr{T,0})
+            k = clamp(n, 0, N)
+            a = T.(1:N)
+            b = fill(T(-1), N)
+            GC.@preserve a b begin
+                @test vload_prefix(Vec{N,T}, reinterpret(P, pointer(a)), n) ===
+                    Vec(ntuple(i -> i <= k ? T(i) : zero(T), N))
+                vstore_prefix(x, reinterpret(P, pointer(b)), n)
+            end
+            @test b == [i <= k ? T(i) : T(-1) for i in 1:N]
+        end
+
+        # With an array, only the accessed elements `a[i:i+k-1]` are bounds checked
+        len = 10
+        a = Float64.(1:len)
+        x = Vec(-1.0, -2.0, -3.0, -4.0)
+        loadib(a, i, n) = @inbounds vload_prefix(Vec{4,Float64}, a, i, n)
+        storeib!(a, i, n) = @inbounds vstore_prefix(x, a, i, n)
+        for i in -2:len+2, n in (typemin(Int), -1, 0, 1, 2, 3, 4, 5, typemax(Int))
+            k = clamp(n, 0, 4)
+            elts = i:(i + k - 1)
+            want = Vec(ntuple(l -> l <= k ? Float64(i + l - 1) : 0.0, 4))
+            if all(e -> 1 <= e <= len, elts)
+                stored = copy(a)
+                stored[elts] = [x[l] for l in 1:k]
+                @test vload_prefix(Vec{4,Float64}, a, i, n) === want
+                @test loadib(a, i, n) === want
+                b = copy(a)
+                @test vstore_prefix(x, b, i, n) === b
+                @test b == stored
+                b = copy(a)
+                storeib!(b, i, n)
+                @test b == stored
+            else
+                @test_throws BoundsError vload_prefix(Vec{4,Float64}, a, i, n)
+                @test_throws BoundsError vstore_prefix(x, copy(a), i, n)
+            end
+        end
+        v = view(a, 3:9)                # 7 elements
+        @test vload_prefix(Vec{4,Float64}, v, 6, 2) === Vec(8.0, 9.0, 0.0, 0.0)
+        @test_throws BoundsError vload_prefix(Vec{4,Float64}, v, 6, 3)
+    end
+
     @testset "fastmath" begin
         v = Vec(1.0,2.0,3.0,4.0)
         @test all(Tuple(@fastmath v+v) .≈ Tuple(v+v))
