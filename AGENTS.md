@@ -86,8 +86,10 @@ julia --project -e 'using Pkg; Pkg.test()'
   `runtests.jl`; IR text differs between Julia/LLVM versions, so keep such
   checks robust (match on instruction names, not exact IR).
 
-CI (`.github/workflows/ci.yml`) runs Julia 1.6 through 1.12 on Linux, macOS
-and Windows, x64, arm64 and x86; a separate workflow runs Julia nightly.
+CI (`.github/workflows/ci.yml`) tests every supported Julia version, from the
+oldest allowed by `[compat]` up. One recent release runs on Linux, macOS and
+Windows (x64, arm64 and x86); the other versions run only on Linux x64. A
+separate workflow (`ci_julia_nightly.yml`) runs Julia nightly.
 
 ## Conventions and pitfalls
 
