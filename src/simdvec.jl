@@ -254,19 +254,25 @@ end
 end
 @noinline _throw_inexact(f::Symbol, ::Type{I}, v) where {I} = throw(InexactError(f, I, v))
 
-@inline function Base.trunc(::Type{I}, v::Vec{N, <:FloatingTypes}) where {N, I<:IntegerTypes}
-    t = trunc(v)
+@inline function Base.round(::Type{I}, v::Vec{N, <:FloatingTypes}, r::RoundingMode) where {N, I<:IntegerTypes}
+    t = round(v, r)
     _fits_integer(I, t) || _throw_inexact(:trunc, I, v)
     unsafe_trunc(I, t)
 end
-@inline Base.floor(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
-    trunc(I, floor(v))
-@inline Base.ceil(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
-    trunc(I, ceil(v))
-@inline Base.round(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
-    trunc(I, round(v))
-@inline Base.round(::Type{I}, v::Vec{<:Any, <:FloatingTypes}, r::RoundingMode) where {I<:IntegerTypes} =
-    trunc(I, round(v, r))
+# Julia 1.11 and later define `trunc(T, x)`, `floor(T, x)`, `ceil(T, x)` and `round(T, x)`
+# generically as `round(T, x, r)`. Methods for `Vec` would only add to the methods of these
+# Base functions, and `floor` would invalidate Base code that calls `floor(Int, x)` with an
+# `x` of unknown type (in `precision`).
+@static if VERSION < v"1.11"
+    @inline Base.trunc(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundToZero)
+    @inline Base.floor(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundDown)
+    @inline Base.ceil(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundUp)
+    @inline Base.round(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundNearest)
+end
 
 # Exponents and significands
 
