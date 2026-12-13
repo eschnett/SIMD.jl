@@ -1446,11 +1446,9 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                     @test Tuple(op(x, T(2))) === map(a -> ref(op, a, T(2)), xs)
                     @test Tuple(op(2, y)) === map(b -> ref(op, T(2), b), ys)
                 end
-                for op in (-, abs, abs2, floor, ceil, round, trunc, inv)
+                for op in (-, abs, abs2, floor, ceil, round, trunc, inv, sign)
                     @test Tuple(op(x)) === map(a -> ref(op, a), xs)
                 end
-                # `sign(Vec)` returns 0.0 instead of -0.0 for -0.0 (for all float types)
-                @test Tuple(sign(x)) == map(a -> ref(sign, a), xs)
                 sqrtabs(a) = sqrt(abs(a))
                 @test Tuple(sqrtabs(x)) === map(a -> ref(sqrtabs, a), xs)
                 @test Tuple(x^Int32(3)) === map(a -> ref(b -> b^3, a), xs)
@@ -1532,6 +1530,12 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 vscatter(Vec{4, T}(map(T, (5, 6, 7, 8))), out, idx)
                 @test out[[1, 7, 3, 32]] == T[5, 6, 7, 8]
                 @test shufflevector(x, y, Val((0, 8, 7, 15))) === Vec{4, T}((xs[1], ys[1], xs[8], ys[8]))
+                for n in (0, 3, 8)
+                    @test vload_prefix(V8, arr, 2, n) === V8(ntuple(i -> i <= n ? T(i + 1) : T(0), 8))
+                    fill!(out, T(0))
+                    vstore_prefix(x, out, 2, n)
+                    @test out[2:9] == [i <= n ? xs[i] : T(0) for i in 1:8]
+                end
             end
 
             @testset "LLVM IR" begin
