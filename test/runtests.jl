@@ -1113,6 +1113,45 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test e[1:2, 2] == [0x0a0a0b0c, 0x0e0e0f10]
     end
 
+    @testset "Bool indices are rejected" begin
+        # As in Base, a scalar `Bool` index is an error, with or without `@inbounds`
+        err = ArgumentError("invalid index: true of type Bool")
+        a = collect(1.0:16.0)
+        x = Vec{4,Float64}(0.0)
+        mask = Vec(true, false, true, false)
+        cases = Pair{String,Expr}[
+            "vload"    => :(vload(Vec{4,Float64}, $a, true)),
+            "vloada"   => :(vloada(Vec{4,Float64}, $a, true)),
+            "vloadnt"  => :(vloadnt(Vec{4,Float64}, $a, true)),
+            "vstore"   => :(vstore($x, $a, true)),
+            "vstorea"  => :(vstorea($x, $a, true)),
+            "vstorent" => :(vstorent($x, $a, true)),
+            "vloadx"   => :(vloadx($a, true, $mask)),
+            "vstorec"  => :(vstorec($x, $a, true, $mask)),
+        ]
+        M = reshape(collect(1.0:32.0), 8, 4)
+        r = VecRange{4}(1)
+        idx = Vec(1, 2, 3, 4)
+        for (name, A) in ("Array" => M,
+                          "contiguous view" => view(M, :, 2:3),
+                          "other view" => view(M, 1:8, [1, 3]),
+                          "ReinterpretArray" => reinterpret(Int64, M))
+            y = Vec{4,eltype(A)}(0)
+            append!(cases, [
+                "$name[r, true]"         => :($A[$r, true]),
+                "$name[r, true, mask]"   => :($A[$r, true, $mask]),
+                "$name[r, true] = vec"   => :($A[$r, true] = $y),
+                "$name[r, true] = 0"     => :($A[$r, true] = 0),
+                "$name[idx, true]"       => :($A[$idx, true]),
+                "$name[idx, true] = vec" => :($A[$idx, true] = $y),
+            ])
+        end
+        @testset "$name" for (name, ex) in cases
+            @test_throws err (@eval () -> $ex)()
+            @test_throws err (@eval () -> @inbounds $ex)()
+        end
+    end
+
     @testset "funnel shift" begin
         @test SIMD.Intrinsics.fshl(0x00011000, 0xaa000000, UInt32(8)) == 0x011000aa
         @test SIMD.Intrinsics.fshr(0x00000011, 0x000000aa, UInt32(4)) == 0x1000000a
