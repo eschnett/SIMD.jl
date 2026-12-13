@@ -100,6 +100,8 @@ functions, which are vectorized (e.g. by pocl).
 
 These operators and functions are always applied element-wise, i.e. they are applied to each element in parallel, yielding again a SIMD vector as result. This means that e.g. multiplying two vectors yields a vector, and comparing two vectors yields a vector of booleans. This behaviour might seem strange and slightly unusual, but corresponds to the machine instructions provided by the hardware. It is also what is usually needed to vectorize loops.
 
+Comparisons work like arithmetic operators: both vectors must have the same type, and comparing e.g. a `Vec{4,Int32}` with a `Vec{4,Int64}` throws a `MethodError`. A scalar is converted to the vector's element type, so unlike Base, `Vec{2,Float32}(0.1f0) == 0.1` is true.
+
 The SIMD package also provides conversion operators from scalars and tuples to SIMD vectors and from SIMD vectors to tuples. Additionally, there are `getindex` and `setindex` functions to access individual vector elements.  SIMD vectors are immutable (like tuples), and `setindex` (note there is no exclamation mark at the end of the name) thus returns the modified vector.
 
 ```julia
