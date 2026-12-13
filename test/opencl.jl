@@ -128,6 +128,30 @@ end
     #    end
     #end
 
+    @testset "Rounding, conversion to integers, ldexp and frexp" begin
+        @kernel function rounding_kernel!(r, n, f, a)
+            i = 4 * (@index(Global) - 1) + 1
+            x = @inbounds vload(Vec{4, Float32}, a, i)
+            @inbounds vstore(round(Int32, x) + unsafe_trunc(Int32, x), n, i)
+            fr, e = frexp(x)
+            @inbounds vstore(ldexp(fr, convert(Vec{4, Int32}, e)) - x, r, i)
+            @inbounds vstore(significand(x) + floor(x), f, i)
+        end
+
+        # No ties: SPIRVIntrinsics.jl (1.0) overrides `round(::Vec)` in kernels with OpenCL's
+        # `round`, which rounds ties away from zero
+        # (https://github.com/JuliaGPU/OpenCL.jl/issues/648)
+        xs = Float32[-2.7, -0.4, 0.6, 1.2, 2.6, 3.7, 1f-40, 1f8]
+        a = CLVector{Float32}(xs)
+        r = similar(a)
+        f = similar(a)
+        n = CLVector{Int32}(undef, length(xs))
+        rounding_kernel!(backend)(r, n, f, a; ndrange = length(xs) ÷ 4)
+        @test Array(n) == round.(Int32, xs) .+ unsafe_trunc.(Int32, xs)
+        @test all(iszero, Array(r))
+        @test Array(f) == significand.(xs) .+ floor.(xs)
+    end
+
     @testset "Gather/scatter operations" begin
         function gather_scatter_kernel!(a, b, indices_buf)
             idx = get_global_id()

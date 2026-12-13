@@ -973,10 +973,20 @@ for (fs, (from, to)) in zip([CONVERSION_FLOAT_TO_INT,       CONVERSION_INT_TO_FL
     for f in fs
         @eval @generated function $f(::Type{LVec{N, T2}}, x::LVec{N, T1}) where {N, T1 <: $from, T2 <: $to}
             ff = $(QuoteNode(f))
-            s = """
-            %2 = $ff <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_type(T2))>
-            ret <$(N) x $(llvm_type(T2))> %2
-            """
+            # `fptosi` and `fptoui` return poison for values out of range (including NaN
+            # and Inf). As in Base, `freeze` turns these into arbitrary values.
+            s = if ff in (:fptosi, :fptoui)
+                """
+                %2 = $ff <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_type(T2))>
+                %3 = freeze <$(N) x $(llvm_type(T2))> %2
+                ret <$(N) x $(llvm_type(T2))> %3
+                """
+            else
+                """
+                %2 = $ff <$(N) x $(llvm_type(T1))> %0 to <$(N) x $(llvm_type(T2))>
+                ret <$(N) x $(llvm_type(T2))> %2
+                """
+            end
             return :(
                 $(Expr(:meta, :inline));
                 Base.llvmcall($s, LVec{N, T2}, Tuple{LVec{N, T1}}, x)

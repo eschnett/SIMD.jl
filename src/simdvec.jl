@@ -153,9 +153,6 @@ const UNARY_OPS = [
     (:abs            , FloatingTypes , Intrinsics.fabs)       ,
     (:floor          , FloatingTypes , Intrinsics.floor)      ,
     (:ceil           , FloatingTypes , Intrinsics.ceil)       ,
-    # (:rint         , FloatingTypes , Intrinsics)            ,
-    # (:nearbyint    , FloatingTypes , Intrinsics)            ,
-    (:round          , FloatingTypes , Intrinsics.round)      ,
 
     (:bswap          , IntegerTypes  , Intrinsics.bswap)      ,
     (:count_ones     , IntegerTypes  , Intrinsics.ctpop)      ,
@@ -195,9 +192,23 @@ _unsigned(::Type{Float64}) = UInt64
 @static if SUPPORTS_BFLOAT16
     _unsigned(::Type{BFloat16}) = UInt16
 end
+
+# Floating-point formats. Base does not define these for `Core.BFloat16`.
+_significand_bits(::Type{Float16}) = 10
+_significand_bits(::Type{Float32}) = 23
+_significand_bits(::Type{Float64}) = 52
+@static if SUPPORTS_BFLOAT16
+    _significand_bits(::Type{BFloat16}) = 7
+end
+_exponent_bits(::Type{T}) where {T} = 8 * sizeof(T) - 1 - _significand_bits(T)
+_exponent_bias(::Type{T}) where {T} = (1 << (_exponent_bits(T) - 1)) - 1
+_sign_mask(::Type{T}) where {T} = one(_unsigned(T)) << (8 * sizeof(T) - 1)
+_significand_mask(::Type{T}) where {T} = (one(_unsigned(T)) << _significand_bits(T)) - one(_unsigned(T))
+_exponent_mask(::Type{T}) where {T} = ~(_sign_mask(T) | _significand_mask(T))
+
 function Base.issubnormal(x::Vec{N, T}) where {N, T<:FloatingTypes}
     y = reinterpret(Vec{N, _unsigned(T)}, x)
-    (y & Base.exponent_mask(T) == 0) & (y & Base.significand_mask(T) != 0)
+    (y & _exponent_mask(T) == 0) & (y & _significand_mask(T) != 0)
 end
 
 @inline Base.signbit(x::Vec{N, <:IntegerTypes}) where {N} = x < 0
@@ -217,6 +228,144 @@ end
 @inline Base.isnan(v::Vec{N, <:IntegerTypes}) where {N} = zero(Vec{N,Bool})
 @inline Base.isfinite(v::Vec{N, <:IntegerTypes}) where {N} = one(Vec{N, Bool})
 @inline Base.isinf(v::Vec{N, <:IntegerTypes}) where {N} = zero(Vec{N, Bool})
+
+# Rounding. As in Base, `round` rounds ties to even.
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}) = Vec(Intrinsics.rint(v.data))
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}, ::RoundingMode{:Nearest}) = round(v)
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}, ::RoundingMode{:NearestTiesAway}) =
+    Vec(Intrinsics.round(v.data))
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}, ::RoundingMode{:ToZero}) = trunc(v)
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}, ::RoundingMode{:Down}) = floor(v)
+@inline Base.round(v::Vec{<:Any, <:FloatingTypes}, ::RoundingMode{:Up}) = ceil(v)
+
+# Conversion to integers. As in Base, `unsafe_trunc` returns arbitrary values for lanes that
+# are out of range, and the other functions throw an `InexactError`.
+@inline Base.unsafe_trunc(::Type{I}, v::Vec{N, <:FloatingTypes}) where {N, I<:IntegerTypes} =
+    convert(Vec{N, I}, v)
+
+# Whether all lanes of `x`, which are integers, infinite or NaN, can be represented as `I`.
+# Compare in `Float32` or `Float64`, where the bounds are exact.
+@inline function _fits_integer(::Type{I}, x::Vec{N, T}) where {N, I, T}
+    F = T === Float64 ? Float64 : Float32
+    y = convert(Vec{N, F}, x)
+    lo = F(typemin(I))                                         # 0 or -2^(nbits-1)
+    hi = ldexp(one(F), 8 * sizeof(I) - (I <: Signed ? 1 : 0))  # typemax(I) + 1
+    all((lo <= y) & (y < hi))
+end
+@noinline _throw_inexact(f::Symbol, ::Type{I}, v) where {I} = throw(InexactError(f, I, v))
+
+@inline function Base.round(::Type{I}, v::Vec{N, <:FloatingTypes}, r::RoundingMode) where {N, I<:IntegerTypes}
+    t = round(v, r)
+    _fits_integer(I, t) || _throw_inexact(:trunc, I, v)
+    unsafe_trunc(I, t)
+end
+# Julia 1.11 and later define `trunc(T, x)`, `floor(T, x)`, `ceil(T, x)` and `round(T, x)`
+# generically as `round(T, x, r)`. Methods for `Vec` would only add to the methods of these
+# Base functions, and `floor` would invalidate Base code that calls `floor(Int, x)` with an
+# `x` of unknown type (in `precision`).
+@static if VERSION < v"1.11"
+    @inline Base.trunc(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundToZero)
+    @inline Base.floor(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundDown)
+    @inline Base.ceil(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundUp)
+    @inline Base.round(::Type{I}, v::Vec{<:Any, <:FloatingTypes}) where {I<:IntegerTypes} =
+        round(I, v, RoundNearest)
+end
+
+# Exponents and significands
+
+# `2^k` for `k` in the range of normal numbers
+@inline _pow2(::Type{T}, k::Integer) where {T} =
+    reinterpret(T, _unsigned(T)(k + _exponent_bias(T)) << _significand_bits(T))
+
+# Clamp `e` to `-L:L` and convert it to `S`
+@inline function _clamp_exponent(::Type{S}, e::Vec{N, E}, L::Int) where {S, N, E}
+    if typemax(E) > L
+        e = vifelse(E(L) < e, Vec{N, E}(E(L)), e)
+        if E <: Signed
+            e = vifelse(e < E(-L), Vec{N, E}(E(-L)), e)
+        end
+    end
+    convert(Vec{N, S}, e)
+end
+
+# One step of `ldexp`: if `n` is out of the range of normal exponents, multiply `y` by a
+# power of 2 that moves it towards that range
+@inline function _ldexp_step(y::Vec{N, T}, n::Vec{N, S}) where {N, T, S}
+    emax = S(_exponent_bias(T))
+    emin = S(1) - emax
+    p = S(_significand_bits(T) + 1)
+    up = emax < n
+    down = n < emin
+    y *= vifelse(up, Vec{N, T}(_pow2(T, emax)),
+                 vifelse(down, Vec{N, T}(_pow2(T, emin + p)), one(Vec{N, T})))
+    n -= vifelse(up, Vec{N, S}(emax), vifelse(down, Vec{N, S}(emin + p), zero(Vec{N, S})))
+    y, n
+end
+
+# This follows `scalbn` from musl libc: when the result is subnormal, it is rounded only once.
+@inline function Base.ldexp(x::Vec{N, T}, e::Vec{N, <:IntegerTypes}) where {N, T<:Union{Float32, Float64}}
+    S = _signed(T)
+    emax = S(_exponent_bias(T))
+    emin = S(1) - emax
+    # Exponents larger than this give the same results as this
+    n = _clamp_exponent(S, e, 4 * (_exponent_bias(T) + _significand_bits(T) + 1))
+    y, n = _ldexp_step(x, n)
+    y, n = _ldexp_step(y, n)
+    n = vifelse(emax < n, Vec{N, S}(emax), vifelse(n < emin, Vec{N, S}(emin), n))
+    y * reinterpret(Vec{N, T}, (n + emax) << Base.unsigned(S(_significand_bits(T))))
+end
+# For `Float16` and `BFloat16`, `x * 2^e` is exact in `Float32` whenever it can round to a
+# nonzero finite number, so converting back rounds only once
+@inline Base.ldexp(x::Vec{N, T}, e::Vec{N, <:IntegerTypes}) where {N, T<:FloatingTypes} =
+    convert(Vec{N, T}, ldexp(convert(Vec{N, Float32}, x), e))
+@inline Base.ldexp(x::Vec{N, <:FloatingTypes}, e::Integer) where {N} =
+    ldexp(x, Vec{N, Int32}(Int32(clamp(e, -10000, 10000))))
+
+# The exponent of `x`, without checking for zero, Inf or NaN
+@inline function _exponent(x::Vec{N, T}) where {N, T}
+    U = _unsigned(T)
+    S = _signed(T)
+    u = reinterpret(Vec{N, U}, x) & ~_sign_mask(T)
+    biased = reinterpret(Vec{N, S}, u >> U(_significand_bits(T)))
+    # A subnormal `x` is `u * 2^(1 - bias - significand_bits)`
+    lz = reinterpret(Vec{N, S}, leading_zeros(u))
+    vifelse(biased == zero(S),
+            S(8 * sizeof(T) - _exponent_bias(T) - _significand_bits(T)) - lz,
+            biased - S(_exponent_bias(T)))
+end
+@noinline function _throw_exponent(x::Vec)
+    any(x == zero(x)) && throw(DomainError(x, "Cannot be ±0.0."))
+    throw(DomainError(x, "Cannot be NaN or Inf."))
+end
+@inline function Base.exponent(x::Vec{N, T}) where {N, T<:FloatingTypes}
+    any((x == zero(x)) | !isfinite(x)) && _throw_exponent(x)
+    convert(Vec{N, Int}, _exponent(x))
+end
+
+# The significand of `x`, without special cases for zero, Inf or NaN
+@inline function _significand(x::Vec{N, T}) where {N, T}
+    U = _unsigned(T)
+    u = reinterpret(Vec{N, U}, x)
+    a = u & ~_sign_mask(T)
+    # Shift the leading one of a subnormal `x` into the implicit bit
+    shift = leading_zeros(a) - U(_exponent_bits(T))
+    a = vifelse(a & _exponent_mask(T) == zero(U), a << shift, a)
+    a = (a & _significand_mask(T)) | (U(_exponent_bias(T)) << U(_significand_bits(T)))
+    reinterpret(Vec{N, T}, (u & _sign_mask(T)) | a)
+end
+@inline Base.significand(x::Vec{<:Any, <:FloatingTypes}) =
+    vifelse((x == zero(x)) | !isfinite(x), x, _significand(x))
+
+@inline function Base.frexp(x::Vec{N, T}) where {N, T<:FloatingTypes}
+    special = (x == zero(x)) | !isfinite(x)
+    # Halving the significand is exact
+    fr = vifelse(special, x, _significand(x) * Vec{N, T}(_pow2(T, -1)))
+    e = vifelse(special, zero(Vec{N, Int}), convert(Vec{N, Int}, _exponent(x)) + 1)
+    fr, e
+end
 
 
 ####################

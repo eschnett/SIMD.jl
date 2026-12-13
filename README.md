@@ -79,11 +79,24 @@ The SIMD package provides the usual arithmetic and logical operations for SIMD v
 
 `+ - * / % ^² ! ~ & | $ << >> >>> == != < <= > >=`
 
-`abs ceil copysign cos div eps exp exp2 flipsign floor fma ifelse¹ inv isfinite isinf isnan issubnormal log log10 log2 muladd rem round sign signbit sin sqrt trunc vifelse`
+`abs ceil copysign cos div eps exp exp2 exponent flipsign floor fma frexp ifelse¹ inv isfinite isinf isnan issubnormal ldexp log log10 log2 muladd rem round sign signbit significand sin sqrt trunc unsafe_trunc vifelse`
 
-(Currently missing: `exponent ldexp significand`, many trigonometric functions)  
+(Currently missing: many trigonometric functions)  
 ¹ Supported on Julia v1.8 and above. For compatibility with lower versions use `vifelse` instead.  
 ² `x^n` with an integer `n` is computed by repeated multiplication, like LLVM's `powi`. For floating-point vectors and large `n` it can therefore be less accurate than Base's scalar `^`. Integer vectors support only literal, non-negative integer exponents.
+
+As in Base, `round` rounds ties to even, `round(v, r)` accepts the rounding modes
+`RoundNearest`, `RoundNearestTiesAway`, `RoundToZero`, `RoundDown` and `RoundUp`, and
+`trunc`, `floor`, `ceil` and `round` with an integer type as first argument (e.g.
+`round(Int32, v)`) convert to integers and throw an `InexactError` if any element is out of
+range. `unsafe_trunc` does not check, and gives arbitrary values for those elements.
+`exponent(v)` and `frexp(v)` return the exponents as a vector of `Int`, and `ldexp(v, e)`
+accepts a vector of integers or a single integer.
+
+On CPUs, `sin`, `cos`, `exp`, `log` and the like are evaluated one element at a time by
+calling the system's math library, so they are not faster than a loop, and their results can
+differ from Base's in the last bit. In OpenCL kernels, they call the OpenCL built-in
+functions, which are vectorized (e.g. by pocl).
 
 These operators and functions are always applied element-wise, i.e. they are applied to each element in parallel, yielding again a SIMD vector as result. This means that e.g. multiplying two vectors yields a vector, and comparing two vectors yields a vector of booleans. This behaviour might seem strange and slightly unusual, but corresponds to the machine instructions provided by the hardware. It is also what is usually needed to vectorize loops.
 
