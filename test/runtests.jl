@@ -12,6 +12,18 @@ using Base: setindex
 # A primitive type that is not one of Julia's own, like `UInt256` from BitIntegers.jl
 primitive type TestUInt256 256 end
 
+# A `DenseArray` that is not an `Array`, like `PtrArray` from StrideArraysCore.jl or
+# `UnsafeArray` from UnsafeArrays.jl
+struct TestDenseArray{T,N} <: DenseArray{T,N}
+    data::Array{T,N}
+end
+Base.size(a::TestDenseArray) = size(a.data)
+Base.IndexStyle(::Type{<:TestDenseArray}) = IndexLinear()
+Base.getindex(a::TestDenseArray, i::Int) = a.data[i]
+Base.setindex!(a::TestDenseArray, v, i::Int) = (a.data[i] = v)
+Base.unsafe_convert(::Type{Ptr{T}}, a::TestDenseArray{T}) where {T} = pointer(a.data)
+Base.elsize(::Type{<:TestDenseArray{T}}) where {T} = sizeof(T)
+
 """
     llvm_ir(f, args) :: String
 
@@ -992,6 +1004,33 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             end
         else
             @info "Skipping tests for `compressstore`" Base.libllvm_version Sys.CPU_NAME
+        end
+    end
+
+    @testset "Index-based load/store with other dense arrays" begin
+        # Any DenseArray, not only Array (#121)
+        a = TestDenseArray(collect(1.0:16.0))
+        m = TestDenseArray(reshape(collect(1.0:16.0), 4, 4))
+        lane = VecRange{4}(0)
+        mask = Vec(true, false, true, false)
+        GC.@preserve a m begin
+            @test a[1 + lane] === Vec(1.0, 2.0, 3.0, 4.0)
+            @test a[3 + lane] === Vec(3.0, 4.0, 5.0, 6.0)
+            @test a[1 + lane, mask] === Vec(1.0, 0.0, 3.0, 0.0)
+            a[5 + lane] = Vec(0.0, 0.0, 0.0, 0.0)
+            @test a.data[4:9] == [4.0, 0.0, 0.0, 0.0, 0.0, 9.0]
+            a[5 + lane, mask] = Vec(1.0, 1.0, 1.0, 1.0)
+            @test a.data[5:8] == [1.0, 0.0, 1.0, 0.0]
+            @test a[Vec(1, 3)] === Vec(1.0, 3.0)
+            @test m[1 + lane, 2] === Vec(5.0, 6.0, 7.0, 8.0)
+            @test m[1 + lane, 3, mask] === Vec(9.0, 0.0, 11.0, 0.0)
+            m[1 + lane, 4] = Vec(0.0, 0.0, 0.0, 0.0)
+            @test m.data[:, 4] == zeros(4)
+            @test m[Vec(1, 2), 3] === Vec(9.0, 10.0)
+            if is_checking_bounds
+                @test_throws BoundsError a[14 + lane]
+                @test_throws BoundsError m[1 + lane, 5]
+            end
         end
     end
 
