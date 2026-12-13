@@ -78,15 +78,23 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
 
         @test all(Tuple(convert(Vec{8, Float64}, v)) .== Tuple(v))
 
-        # Reinterpret to and from other primitive types
+        # Reinterpret to other primitive types
         w = Vec{32, UInt8}(ntuple(i -> UInt8(i), 32))
         y = @inferred reinterpret(TestUInt256, w)
         @test y isa TestUInt256
-        @test reinterpret(NTuple{32, UInt8}, y) === ntuple(i -> UInt8(i), 32)
-        @test reinterpret(Vec{32, UInt8}, y) === w
-        @test reinterpret(Vec{4, UInt64}, reinterpret(TestUInt256, reinterpret(Vec{4, UInt64}, w))) ===
-            reinterpret(Vec{4, UInt64}, w)
+        ry = Ref(y)
+        GC.@preserve ry begin
+            p = Ptr{UInt8}(Base.unsafe_convert(Ptr{TestUInt256}, ry))
+            @test ntuple(i -> unsafe_load(p, i), 32) === ntuple(i -> UInt8(i), 32)
+        end
         @test @inferred(reinterpret(UInt128, Vec{2, UInt64}((1, 2)))) === UInt128(2) << 64 | 1
+        # The other direction uses Base's reinterpret, which supports this
+        # only from Julia 1.10 on
+        @static if VERSION >= v"1.10"
+            @test reinterpret(Vec{32, UInt8}, y) === w
+            @test reinterpret(Vec{4, UInt64}, reinterpret(TestUInt256, reinterpret(Vec{4, UInt64}, w))) ===
+                reinterpret(Vec{4, UInt64}, w)
+        end
     end
 
     @testset "convert(target_type, source)" begin
