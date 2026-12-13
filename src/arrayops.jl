@@ -54,8 +54,11 @@ FastContiguousArray{T,N} = Union{DenseArray{T,N}, Base.FastContiguousSubArray{T,
     end
 end
 
+# Scalar indices go through `Base.to_index`, which converts them to `Int` and, as in Base,
+# rejects a `Bool` index with or without `@inbounds`.
 @propagate_inbounds function vload(::Type{Vec{N, T}}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
                        ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
+    i = Base.to_index(i)
     @boundscheck checkbounds(a, i:(i+N-1))
     GC.@preserve a begin
         ptr = pointer(a, i)
@@ -78,6 +81,7 @@ end
 end
 @propagate_inbounds function vstore(x::Vec{N, T}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
                ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
+    i = Base.to_index(i)
     @boundscheck checkbounds(a, i:(i+N-1))
     GC.@preserve a begin
         ptr = pointer(a, i)
@@ -95,6 +99,7 @@ end
 
 @propagate_inbounds function vloadx(a::FastContiguousArray{T,1},
                                     i::Integer, mask::Vec{N, Bool}) where {N, T}
+    i = Base.to_index(i)
     @boundscheck checkbounds(a, i:i + N - 1)
     return GC.@preserve a begin
         ptr = pointer(a, i)
@@ -107,6 +112,7 @@ end
 
 @propagate_inbounds function vstorec(x::Vec{N, T}, a::FastContiguousArray{T,1},
                                      i::Integer, mask::Vec{N, Bool}) where {N, T}
+    i = Base.to_index(i)
     @boundscheck checkbounds(a, i:i + N - 1)
     GC.@preserve a begin
         ptr = pointer(a, i)
@@ -278,6 +284,7 @@ _maskedidx(idx::VecRange, mask::Vec, fst) =
 
 Base.@propagate_inbounds function _preprocessindices(arr, idx, args)
     I, mask = _extractmask(reverse(args)...)
+    I = map(Base.to_index, I)
     _checkarity(arr, idx, I...)
     @boundscheck checkbounds(arr,
                              _maskedidx(idx, mask, first(axes(arr, 1))),
