@@ -419,7 +419,8 @@ Pointer to the element `arr[i, I...]`.
 """
 # Any `DenseArray` (e.g. `PtrArray` from StrideArraysCore.jl, `UnsafeArray` from
 # UnsafeArrays.jl) stores its elements contiguously in column-major order
-Base.@propagate_inbounds _pointer(arr::Union{DenseArray, Base.ReinterpretArray}, i, I) =
+Base.@propagate_inbounds _pointer(
+        arr::Union{DenseArray, Base.ReinterpretArray, ContiguousReshapedArray}, i, I) =
     pointer(arr, Base._sub2ind(axes(arr), i, I...))
 Base.@propagate_inbounds _pointer(arr::Base.FastContiguousSubArray, i, I) =
     pointer(arr, Base._sub2ind(axes(arr), i, I...))
@@ -430,8 +431,6 @@ Base.@propagate_inbounds _pointer(arr::Base.ReinterpretArray, i, I::Tuple{}) =
     pointer(arr, i)
 Base.@propagate_inbounds _pointer(arr::SubArray, i, I) =
     pointer(Base.unsafe_view(arr, 1, I...), i)
-Base.@propagate_inbounds _pointer(arr::ContiguousReshapedArray, i, I) =
-    pointer(arr, Base._sub2ind(axes(arr), i, I...))
 
 Base.@propagate_inbounds function Base.getindex(
         arr::ContiguousArray{T}, idx::VecRange{N},
