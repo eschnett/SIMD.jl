@@ -47,7 +47,9 @@ store data into `Vector`s using SIMD.jl
 
 SIMD vectors are similar to small fixed-size arrays of "simple" types. These element types are supported:
 
-`Bool Int{8,16,32,64,128} UInt{8,16,32,64,128} Float{16,32,64} BFloat16²`
+`Bool Int{8,16,32,64} UInt{8,16,32,64} Float{16,32,64} BFloat16²`
+
+`Int128` and `UInt128` are not supported as element types.
 
 ² `BFloat16` here means `Core.BFloat16`, which is the same type as
 [BFloat16s.jl](https://github.com/JuliaMath/BFloat16s.jl)'s `BFloat16` on these
