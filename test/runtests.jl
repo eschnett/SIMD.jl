@@ -171,6 +171,13 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V8I32(v8i32)^1) === v8i32.^1
         @test Tuple(V8I32(v8i32)^2) === v8i32.^2
         @test Tuple(V8I32(v8i32)^3) === v8i32.^3
+        # Larger literal powers are expanded into multiplications, and wrap
+        # around on overflow like Base
+        @test Tuple(V8I32(v8i32)^4) === v8i32.^4
+        @test Tuple(V8I32(v8i32)^7) === v8i32.^7
+        @test Tuple(V8I64(v8i64)^13) === v8i64.^13
+        @test Tuple(V8I64(v8i64)^300) === v8i64.^300
+        @test_throws DomainError V8I32(v8i32)^-1
     end
 
     @testset "bswap" begin
@@ -295,6 +302,38 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V4F64(v4f64)^1) === v4f64.^1
         @test Tuple(V4F64(v4f64)^2) === v4f64.^2
         @test Tuple(V4F64(v4f64)^3) === v4f64.^3
+        @test Tuple(V4F64(v4f64)^4) === v4f64.^4
+        @test isapprox(Tuple(V4F64(v4f64)^-2), v4f64.^-2)
+        powlit4(x) = x^4
+        @test occursin("fmul", llvm_ir(powlit4, (V4F64(v4f64),)))
+        @test !occursin("@llvm.pow", llvm_ir(powlit4, (V4F64(v4f64),)))
+
+        # Integer powers are not compensated for rounding errors like Base's
+        # scalar `^`, so compare approximately
+        let w = V4F64((1.1, -0.9, 1.0001, -1.3)), wt = Tuple(w)
+            # Literal exponents
+            for p in (4, 5, 7, 13, 255, 256, 1000, 2^62, -1, -2, -3, -7)
+                r = Base.literal_pow(^, w, Val(p))
+                @test r isa V4F64
+                @test isapprox(Tuple(r), wt .^ p)
+            end
+            @test Base.literal_pow(^, w, Val(2.0)) === w^2.0
+            # Exponents known only at run time, including ones that do not fit
+            # into the `Int32` that `llvm.powi` takes
+            for p in (Int64(4), UInt64(5), Int8(-3), Int64(2)^40 + 1, -Int64(2)^40,
+                      UInt32(3_000_000_001))
+                @test isapprox(Tuple(w^p), wt .^ p)
+            end
+            # Base's scalar `x^typemin(Int)` (before Julia 1.12) and
+            # `x^typemax(Int)` (before Julia 1.8) are wrong
+            @test Tuple(Base.literal_pow(^, w, Val(typemin(Int)))) === (0.0, Inf, 0.0, 0.0)
+            @test Tuple(w^typemin(Int64)) === (0.0, Inf, 0.0, 0.0)
+            @test Tuple(w^typemax(Int64)) === (Inf, -0.0, Inf, -Inf)
+        end
+        let v = Vec{4,Float32}(1.5f0)
+            @test v^Int64(3) === Vec{4,Float32}(1.5f0^3)
+            @test v^5 === Vec{4,Float32}(1.5f0^5)
+        end
 
         for op in (fma, ifelsebool, muladd)
             @test Tuple(op(V4F64(v4f64), V4F64(v4f64b), V4F64(v4f64c))) ===

@@ -51,12 +51,13 @@ SIMD vectors are similar to small fixed-size arrays of "simple" types. These ele
 
 The SIMD package provides the usual arithmetic and logical operations for SIMD vectors:
 
-`+ - * / % ^ ! ~ & | $ << >> >>> == != < <= > >=`
+`+ - * / % ^² ! ~ & | $ << >> >>> == != < <= > >=`
 
 `abs ceil copysign cos div eps exp exp2 flipsign floor fma ifelse¹ inv isfinite isinf isnan issubnormal log log10 log2 muladd rem round sign signbit sin sqrt trunc vifelse`
 
 (Currently missing: `exponent ldexp significand`, many trigonometric functions)  
-¹ Supported on Julia v1.8 and above. For compatibility with lower versions use `vifelse` instead.
+¹ Supported on Julia v1.8 and above. For compatibility with lower versions use `vifelse` instead.  
+² `x^n` with an integer `n` is computed by repeated multiplication, like LLVM's `powi`. For floating-point vectors and large `n` it can therefore be less accurate than Base's scalar `^`. Integer vectors support only literal, non-negative integer exponents.
 
 These operators and functions are always applied element-wise, i.e. they are applied to each element in parallel, yielding again a SIMD vector as result. This means that e.g. multiplying two vectors yields a vector, and comparing two vectors yields a vector of booleans. This behaviour might seem strange and slightly unusual, but corresponds to the machine instructions provided by the hardware. It is also what is usually needed to vectorize loops.
 
