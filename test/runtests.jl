@@ -231,6 +231,16 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 real, round, sign, signbit, sqrtabs, trunc)
             @test Tuple(op(V4F64(v4f64))) === map(op, v4f64)
         end
+        # sign keeps the sign of zeros and returns NaNs unchanged
+        for T in (Float16, Float32, Float64)
+            xs = (-zero(T), zero(T), T(NaN), -T(NaN), -T(Inf), T(Inf), T(-2.5), nextfloat(zero(T)))
+            @test Tuple(sign(Vec(xs))) === map(sign, xs)
+        end
+        for T in (Int8, Int32, UInt16, UInt64)
+            xs = T.((0, 1, 7, typemax(T)))
+            @test Tuple(sign(Vec(xs))) === map(sign, xs)
+        end
+        @test Tuple(sign(Vec{4, Int64}((-5, 0, 3, typemin(Int64))))) === (-1, 0, 1, -1)
         function Base.isapprox(t1::Tuple,t2::Tuple)
             length(t1)==length(t2) &&
                 all(Bool[isapprox(t1[i], t2[i]) for i in 1:length(t1)])
