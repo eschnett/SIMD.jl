@@ -54,12 +54,67 @@ FastContiguousArray{T,N} = Union{DenseArray{T,N}, Base.FastContiguousSubArray{T,
     end
 end
 
+# Masked accesses check the bounds only of the elements they access, in two steps: first
+# all lanes, which is cheap and succeeds everywhere in a loop except at the end of an array;
+# only if that fails, the active lanes one by one. The checks use only scalar operations:
+# vector reductions such as `all` or `bitmask` produce integer types such as `i4`, which
+# some GPU compilers (e.g. the SPIR-V translator used with Julia 1.10) cannot handle. Simple
+# loops also keep the code that surrounds the checks fast.
+
+# `a[i:i+N-1, I...]`, for the lanes that `mask` selects
+@inline _checkbounds_masked(a, i, ::Val{N}, ::Nothing, I...) where {N} =
+    checkbounds(a, i:(i + N - 1), I...)
+@inline function _checkbounds_masked(a, i, ::Val{N}, mask::Vec{N,Bool}, I...) where {N}
+    if !checkbounds(Bool, a, i:(i + N - 1), I...)
+        checkbounds(a, 1:0, I...)       # the other indices, even if no lane is active
+        for k in 1:N
+            (@inbounds mask[k]) && checkbounds(a, i + k - 1, I...)
+        end
+    end
+    return nothing
+end
+
+# `a[i:i+count(mask)-1]`, as accessed by `vloadx` and `vstorec`
+@inline function _checkbounds_compressed(a, i, ::Val{N}, mask::Vec{N,Bool}) where {N}
+    if !checkbounds(Bool, a, i:(i + N - 1))
+        j = i
+        for k in 1:N
+            if @inbounds mask[k]
+                checkbounds(a, j)
+                j += 1
+            end
+        end
+    end
+    return nothing
+end
+
+# `a[idx[k], I...]`, for the lanes `k` that `mask` selects; without a mask, for all lanes
+@inline function _checkbounds_lanes(a, idx::Vec{N}, ::Nothing, I...) where {N}
+    for k in 1:N
+        checkbounds(a, (@inbounds idx[k]), I...)
+    end
+    return nothing
+end
+@inline function _checkbounds_lanes(a, idx::Vec{N}, mask::Vec{N,Bool}, I...) where {N}
+    inbounds = true
+    for k in 1:N
+        inbounds &= checkbounds(Bool, a, (@inbounds idx[k]), I...)
+    end
+    if !inbounds
+        checkbounds(a, 1:0, I...)       # the other indices, even if no lane is active
+        for k in 1:N
+            (@inbounds mask[k]) && checkbounds(a, (@inbounds idx[k]), I...)
+        end
+    end
+    return nothing
+end
+
 # Scalar indices go through `Base.to_index`, which converts them to `Int` and, as in Base,
 # rejects a `Bool` index with or without `@inbounds`.
 @propagate_inbounds function vload(::Type{Vec{N, T}}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
                        ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
     i = Base.to_index(i)
-    @boundscheck checkbounds(a, i:(i+N-1))
+    @boundscheck _checkbounds_masked(a, i, Val(N), mask)
     GC.@preserve a begin
         ptr = pointer(a, i)
         vload(Vec{N, T}, ptr, mask, Val(Aligned), Val(Nontemporal))
@@ -82,7 +137,7 @@ end
 @propagate_inbounds function vstore(x::Vec{N, T}, a::FastContiguousArray{T,1}, i::Integer, mask=nothing,
                ::Val{Aligned}=Val(false), ::Val{Nontemporal}=Val(false)) where {N, T, Aligned, Nontemporal}
     i = Base.to_index(i)
-    @boundscheck checkbounds(a, i:(i+N-1))
+    @boundscheck _checkbounds_masked(a, i, Val(N), mask)
     GC.@preserve a begin
         ptr = pointer(a, i)
         vstore(x, ptr, mask, Val(Aligned), Val(Nontemporal))
@@ -100,7 +155,7 @@ end
 @propagate_inbounds function vloadx(a::FastContiguousArray{T,1},
                                     i::Integer, mask::Vec{N, Bool}) where {N, T}
     i = Base.to_index(i)
-    @boundscheck checkbounds(a, i:i + N - 1)
+    @boundscheck _checkbounds_compressed(a, i, Val(N), mask)
     return GC.@preserve a begin
         ptr = pointer(a, i)
         vloadx(ptr, mask)
@@ -113,11 +168,66 @@ end
 @propagate_inbounds function vstorec(x::Vec{N, T}, a::FastContiguousArray{T,1},
                                      i::Integer, mask::Vec{N, Bool}) where {N, T}
     i = Base.to_index(i)
-    @boundscheck checkbounds(a, i:i + N - 1)
+    @boundscheck _checkbounds_compressed(a, i, Val(N), mask)
     GC.@preserve a begin
         ptr = pointer(a, i)
         vstorec(x, ptr, mask)
     end
+    return a
+end
+
+"""
+    prefix_mask(::Val{N}, n::Integer) -> Vec{N,Bool}
+
+Return a mask whose first `clamp(n, 0, N)` lanes are `true` and whose other lanes are
+`false`, i.e. lane `i` is `true` if and only if `i <= n`. This is the mask for the last,
+partial iteration of a vectorized loop, and is cheaper to build than comparing a vector of
+lane indices with `n`.
+
+See also `vload_prefix` and `vstore_prefix`.
+"""
+@inline prefix_mask(::Val{N}, n::Integer) where {N} =
+    Vec(Intrinsics.prefix_mask(Val(N), Int64(clamp(n, 0, N))))
+
+"""
+    vload_prefix(::Type{Vec{N,T}}, ptr::Union{Ptr{T},LLVMPtr{T}}, n::Integer) -> Vec{N,T}
+
+Load the first `clamp(n, 0, N)` lanes from `ptr`, and set the other lanes to zero. Only the
+loaded elements are accessed. This is the same as `vload(Vec{N,T}, ptr, prefix_mask(Val(N), n))`.
+"""
+@inline vload_prefix(::Type{Vec{N,T}}, ptr::AnyPtr{T}, n::Integer) where {N,T} =
+    vload(Vec{N,T}, ptr, prefix_mask(Val(N), n))
+
+"""
+    vstore_prefix(v::Vec{N,T}, ptr::Union{Ptr{T},LLVMPtr{T}}, n::Integer) -> Nothing
+
+Store the first `clamp(n, 0, N)` lanes of `v` to `ptr`. The other elements are not
+accessed. This is the same as `vstore(v, ptr, prefix_mask(Val(N), n))`.
+"""
+@inline vstore_prefix(v::Vec{N,T}, ptr::AnyPtr{T}, n::Integer) where {N,T} =
+    vstore(v, ptr, prefix_mask(Val(N), n))
+
+"""
+    vload_prefix(::Type{Vec{N,T}}, a::AbstractVector{T}, i::Integer, n::Integer) -> Vec{N,T}
+    vstore_prefix(v::Vec{N,T}, a::AbstractVector{T}, i::Integer, n::Integer) -> a
+
+Load or store the elements `a[i:i+k-1]` with `k = clamp(n, 0, N)`, for contiguous
+arrays. Only these elements are bounds checked (use `@inbounds` to skip the check), so this
+handles the last, partial iteration of a vectorized loop at the end of an array.
+"""
+@propagate_inbounds function vload_prefix(::Type{Vec{N,T}}, a::FastContiguousArray{T,1},
+                                          i::Integer, n::Integer) where {N,T}
+    i = Base.to_index(i)
+    k = Int(clamp(n, 0, N))
+    @boundscheck checkbounds(a, i:(i + k - 1))
+    return GC.@preserve a vload_prefix(Vec{N,T}, pointer(a, i), k)
+end
+@propagate_inbounds function vstore_prefix(v::Vec{N,T}, a::FastContiguousArray{T,1},
+                                           i::Integer, n::Integer) where {N,T}
+    i = Base.to_index(i)
+    k = Int(clamp(n, 0, N))
+    @boundscheck checkbounds(a, i:(i + k - 1))
+    GC.@preserve a vstore_prefix(v, pointer(a, i), k)
     return a
 end
 
@@ -162,18 +272,16 @@ end
 @inline vgather(ptrs::Vec{<:Any,<:AnyPtr{<:BScalarTypes}}, ::Nothing, aligned::Val = Val(false)) =
     vgather(ptrs, one(Vec{length(ptrs),Bool}), aligned)
 @propagate_inbounds function vgather(a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
-                                     mask::Vec{N,Bool}=one(Vec{N,Bool}),
+                                     mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                      ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
-    @boundscheck for i in 1:N
-        checkbounds(a, @inbounds idx[i])
-    end
+    @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
         ptrs = _get_vec_pointers(a, idx)
         return vgather(ptrs, mask, Val(Aligned))
     end
 end
 @propagate_inbounds vgathera(a, idx, mask) = vgather(a, idx, mask, Val(true))
-@propagate_inbounds vgathera(a, idx::Vec{N}) where {N} = vgather(a, idx, one(Vec{N,Bool}), Val(true))
+@propagate_inbounds vgathera(a, idx::Vec{N}) where {N} = vgather(a, idx, nothing, Val(true))
 @propagate_inbounds vgathera(ptrs::Vec{N,<:AnyPtr{T}}, mask::Vec{N,Bool}) where {N,T} = vgather(ptrs, mask, Val(true))
 @propagate_inbounds vgathera(ptrs::Vec{N,<:AnyPtr{T}}) where {N,T} = vgather(ptrs, one(Vec{N,Bool}), Val(true))
 
@@ -188,11 +296,9 @@ end
                  ::Nothing, aligned::Val=Val(false)) where {N, T<:BScalarTypes} =
     vscatter(x, ptrs, one(Vec{N, Bool}), aligned)
 @propagate_inbounds function vscatter(x::Vec{N,T}, a::FastContiguousArray{T,1}, idx::Vec{N, <:Integer},
-                                      mask::Vec{N,Bool}=one(Vec{N, Bool}),
+                                      mask::Union{Nothing,Vec{N,Bool}}=nothing,
                                       ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
-    @boundscheck for i in 1:N
-        checkbounds(a, @inbounds idx[i])
-    end
+    @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
         ptrs = _get_vec_pointers(a, idx)
         vscatter(x, ptrs, mask, Val(Aligned))
@@ -200,7 +306,7 @@ end
     return
 end
 @propagate_inbounds vscattera(x, a, idx, mask) = vscatter(x, a, idx, mask, Val(true))
-@propagate_inbounds vscattera(x, a, idx::Vec{N}) where {N}  = vscatter(x, a, idx, one(Vec{N,Bool}), Val(true))
+@propagate_inbounds vscattera(x, a, idx::Vec{N}) where {N}  = vscatter(x, a, idx, nothing, Val(true))
 @propagate_inbounds vscattera(x::Vec{N,T}, ptrs::Vec{N,<:AnyPtr{T}}, mask::Vec{N,Bool}) where {N,T} = vscatter(x, ptrs, mask, Val(true))
 @propagate_inbounds vscattera(x::Vec{N,T}, ptrs::Vec{N,<:AnyPtr{T}}) where {N,T} = vscatter(x, ptrs, one(Vec{N,Bool}), Val(true))
 
@@ -277,18 +383,18 @@ _checkarity(::AbstractArray{<:Any,N}, ::Vararg{Any,M}) where {N,M} =
     $(summary(reverse(rargs)))
     """))
 
-_maskedidx(idx, ::Nothing, ::Any) = idx
-_maskedidx(idx::Vec, mask::Vec, fst) = vifelse(mask, idx, fst)
-_maskedidx(idx::VecRange, mask::Vec, fst) =
-    _maskedidx(Vec(ntuple(i -> i - 1 + idx.i, length(mask))), mask, fst)
+# Check the bounds for `arr[idx, I...]` under a mask, as for `vload` etc. above
+@inline _checkbounds_indexing(arr, idx, ::Nothing, I) = checkbounds(arr, idx, I...)
+@inline _checkbounds_indexing(arr, idx::VecRange{N}, mask::Vec{N,Bool}, I) where {N} =
+    _checkbounds_masked(arr, idx.i, Val(N), mask, I...)
+@inline _checkbounds_indexing(arr, idx::Vec{N}, mask::Vec{N,Bool}, I) where {N} =
+    _checkbounds_lanes(arr, idx, mask, I...)
 
 Base.@propagate_inbounds function _preprocessindices(arr, idx, args)
     I, mask = _extractmask(reverse(args)...)
     I = map(Base.to_index, I)
     _checkarity(arr, idx, I...)
-    @boundscheck checkbounds(arr,
-                             _maskedidx(idx, mask, first(axes(arr, 1))),
-                             I...)
+    @boundscheck _checkbounds_indexing(arr, idx, mask, I)
     return I, mask
 end
 

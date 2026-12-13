@@ -554,6 +554,29 @@ end
     )
 end
 
+# Mask whose first `c` lanes are true, for `0 <= c <= N` (not checked). The mask is built as
+# the integer `(1 << c) - 1`, which is then bitcast to `<N x i1>`. The integer has `N + 1`
+# bits so that the shift never reaches the bit width, which would be poison.
+@generated function prefix_mask(::Val{N}, c::Int64) where {N}
+    W = N + 1
+    widen = W < 64 ? "%c = trunc i64 %0 to i$W" :
+            W == 64 ? "%c = add i64 %0, 0" :
+            "%c = zext i64 %0 to i$W"
+    s = """
+    $widen
+    %p = shl i$W 1, %c
+    %bitsW = sub i$W %p, 1
+    %bits = trunc i$W %bitsW to i$N
+    %m1 = bitcast i$N %bits to <$N x i1>
+    %m8 = zext <$N x i1> %m1 to <$N x i8>
+    ret <$N x i8> %m8
+    """
+    return :(
+        $(Expr(:meta, :inline));
+        Base.llvmcall($s, LVec{N, Bool}, Tuple{Int64}, c)
+    )
+end
+
 @generated function store(x::LVec{N, T}, ptr::Ptr{T},
                           ::Val{Al}=Val(false), ::Val{Te}=Val(false)) where {N, T, Al, Te}
     s = """

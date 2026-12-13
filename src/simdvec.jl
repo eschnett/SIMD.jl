@@ -197,9 +197,10 @@ end
 @inline Base.isnan(v::Vec{<:Any, <:FloatingTypes}) = v != v
 @inline Base.isfinite(v::Vec{<:Any, <:FloatingTypes}) = v - v == zero(v)
 @inline Base.isinf(v::Vec{<:Any, <:FloatingTypes}) = !isnan(v) & !isfinite(v)
+# As in Base, zeros (including -0.0) and NaNs are returned unchanged
 @inline Base.sign(v1::Vec{N,T}) where {N,T} =
-    vifelse(v1 == zero(Vec{N,T}), zero(Vec{N,T}),
-            vifelse(v1 < zero(Vec{N,T}), -one(Vec{N,T}), one(Vec{N,T})))
+    vifelse(v1 < zero(Vec{N,T}), -one(Vec{N,T}),
+            vifelse(zero(Vec{N,T}) < v1, one(Vec{N,T}), v1))
 
 @inline Base.isnan(v::Vec{N, <:IntegerTypes}) where {N} = zero(Vec{N,Bool})
 @inline Base.isfinite(v::Vec{N, <:IntegerTypes}) where {N} = one(Vec{N, Bool})
@@ -311,13 +312,40 @@ end
     Vec(vifelse(v1 >= v2, v2, v1))
 
 # Pow
-@inline Base.:^(x::Vec{N,T}, y::IntegerTypes) where {N,T<:FloatingTypes} =
-    Vec(Intrinsics.powi(x.data, y))
-# Do what Base does for HWNumber:
-@inline Base.literal_pow(::typeof(^), x::Vec, ::Val{0}) = one(typeof(x))
-@inline Base.literal_pow(::typeof(^), x::Vec, ::Val{1}) = x
-@inline Base.literal_pow(::typeof(^), x::Vec, ::Val{2}) = x*x
-@inline Base.literal_pow(::typeof(^), x::Vec, ::Val{3}) = x*x*x
+
+# `x^p` by repeated squaring. Like `llvm.powi`, this does not compensate for
+# rounding errors, so for floating-point `x` and large `p` the result can
+# differ from Base's scalar `x[i]^p` by more than one ulp.
+@inline function _pow_by_squaring(x::Vec, p::Unsigned)
+    iszero(p) && return one(x)
+    while iseven(p)
+        x *= x
+        p >>= 1
+    end
+    y = x
+    while !iszero(p >>= 1)
+        x *= x
+        isodd(p) && (y *= x)
+    end
+    return y
+end
+@inline function _pow(x::Vec{N,T}, p::Integer) where {N,T}
+    p >= 0 && return _pow_by_squaring(x, Base.unsigned(p))
+    T <: FloatingTypes ||
+        throw(DomainError(p, "Cannot raise an integer vector to a negative power."))
+    # `unsigned(abs(p))` is also correct for `p == typemin(p)`
+    return inv(_pow_by_squaring(x, Base.unsigned(abs(p))))
+end
+
+@inline function Base.:^(x::Vec{N,T}, y::IntegerTypes) where {N,T<:FloatingTypes}
+    # `llvm.powi` takes a signed 32-bit exponent
+    typemin(Int32) <= y <= typemax(Int32) && return Vec(Intrinsics.powi(x.data, y % Int32))
+    return _pow(x, y)
+end
+# Literal integer exponents, including negative ones, are expanded into
+# multiplications at compile time. Other exponents go to `^`, as in Base.
+@inline Base.literal_pow(::typeof(^), x::Vec, ::Val{P}) where {P} =
+    P isa Integer ? _pow(x, P) : x^P
 
 # Sign
 @inline Base.flipsign(v1::Vec{N,T}, v2::Vec{N,T}) where {N,T} =

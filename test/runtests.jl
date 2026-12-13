@@ -182,6 +182,13 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V8I32(v8i32)^1) === v8i32.^1
         @test Tuple(V8I32(v8i32)^2) === v8i32.^2
         @test Tuple(V8I32(v8i32)^3) === v8i32.^3
+        # Larger literal powers are expanded into multiplications, and wrap
+        # around on overflow like Base
+        @test Tuple(V8I32(v8i32)^4) === v8i32.^4
+        @test Tuple(V8I32(v8i32)^7) === v8i32.^7
+        @test Tuple(V8I64(v8i64)^13) === v8i64.^13
+        @test Tuple(V8I64(v8i64)^300) === v8i64.^300
+        @test_throws DomainError V8I32(v8i32)^-1
     end
 
     @testset "bswap" begin
@@ -234,6 +241,15 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 abs, abs2, angle, ceil, conj, inv, imag, isfinite, isinf, isnan, issubnormal, floor, powi4,
                 real, round, sign, signbit, sqrtabs, trunc)
             @test Tuple(op(V4F64(v4f64))) === map(op, v4f64)
+        end
+        # sign keeps the sign of zeros and returns NaNs unchanged
+        for T in (Float16, Float32, Float64)
+            xs = (-zero(T), zero(T), T(NaN), -T(NaN), -T(Inf), T(Inf), T(-2.5), nextfloat(zero(T)))
+            @test Tuple(sign(Vec(xs))) === map(sign, xs)
+        end
+        for T in (Int8, Int32, Int64, UInt16, UInt64)
+            xs = T <: Signed ? T.((-5, 0, 3, typemin(T))) : T.((0, 1, 7, typemax(T)))
+            @test Tuple(sign(Vec(xs))) === map(sign, xs)
         end
         function Base.isapprox(t1::Tuple,t2::Tuple)
             length(t1)==length(t2) &&
@@ -306,6 +322,38 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test Tuple(V4F64(v4f64)^1) === v4f64.^1
         @test Tuple(V4F64(v4f64)^2) === v4f64.^2
         @test Tuple(V4F64(v4f64)^3) === v4f64.^3
+        @test Tuple(V4F64(v4f64)^4) === v4f64.^4
+        @test isapprox(Tuple(V4F64(v4f64)^-2), v4f64.^-2)
+        powlit4(x) = x^4
+        @test occursin("fmul", llvm_ir(powlit4, (V4F64(v4f64),)))
+        @test !occursin("@llvm.pow", llvm_ir(powlit4, (V4F64(v4f64),)))
+
+        # Integer powers are not compensated for rounding errors like Base's
+        # scalar `^`, so compare approximately
+        let w = V4F64((1.1, -0.9, 1.0001, -1.3)), wt = Tuple(w)
+            # Literal exponents
+            for p in (4, 5, 7, 13, 255, 256, 1000, 2^62, -1, -2, -3, -7)
+                r = Base.literal_pow(^, w, Val(p))
+                @test r isa V4F64
+                @test isapprox(Tuple(r), wt .^ p)
+            end
+            @test Base.literal_pow(^, w, Val(2.0)) === w^2.0
+            # Exponents known only at run time, including ones that do not fit
+            # into the `Int32` that `llvm.powi` takes
+            for p in (Int64(4), UInt64(5), Int8(-3), Int64(2)^40 + 1, -Int64(2)^40,
+                      UInt32(3_000_000_001))
+                @test isapprox(Tuple(w^p), wt .^ p)
+            end
+            # Base's scalar `x^typemin(Int)` (before Julia 1.12) and
+            # `x^typemax(Int)` (before Julia 1.8) are wrong
+            @test Tuple(Base.literal_pow(^, w, Val(typemin(Int)))) === (0.0, Inf, 0.0, 0.0)
+            @test Tuple(w^typemin(Int64)) === (0.0, Inf, 0.0, 0.0)
+            @test Tuple(w^typemax(Int64)) === (Inf, -0.0, Inf, -Inf)
+        end
+        let v = Vec{4,Float32}(1.5f0)
+            @test v^Int64(3) === Vec{4,Float32}(1.5f0^3)
+            @test v^5 === Vec{4,Float32}(1.5f0^5)
+        end
 
         for op in (fma, ifelsebool, muladd)
             @test Tuple(op(V4F64(v4f64), V4F64(v4f64b), V4F64(v4f64c))) ===
@@ -523,6 +571,64 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
                 @test l(V, ptr) === l(V, ptr, mask) + l(V, ptr, ~mask)
             end
         end
+    end
+
+    @testset "Prefix masks, loads and stores" begin
+        for N in (1, 2, 3, 4, 7, 8, 16, 32, 64)
+            for n in (typemin(Int), -1, 0, 1, N - 1, N, N + 1, typemax(Int))
+                @test Tuple(prefix_mask(Val(N), n)) === ntuple(i -> i <= n, N)
+            end
+        end
+        @test prefix_mask(Val(4), Int8(2)) === Vec(true, true, false, false)
+        @test prefix_mask(Val(4), UInt8(3)) === Vec(true, true, true, false)
+        @test prefix_mask(Val(4), typemax(UInt64)) === Vec(true, true, true, true)
+        @test prefix_mask(Val(4), Int128(-1)) === Vec(false, false, false, false)
+
+        # Only the first `n` elements are read or written
+        T = Float32
+        N = 8
+        x = Vec(ntuple(T, N))
+        for n in (typemin(Int), -1, 0, 1, 3, N, N + 1), P in (Ptr{T}, Core.LLVMPtr{T,0})
+            k = clamp(n, 0, N)
+            a = T.(1:N)
+            b = fill(T(-1), N)
+            GC.@preserve a b begin
+                @test vload_prefix(Vec{N,T}, reinterpret(P, pointer(a)), n) ===
+                    Vec(ntuple(i -> i <= k ? T(i) : zero(T), N))
+                vstore_prefix(x, reinterpret(P, pointer(b)), n)
+            end
+            @test b == [i <= k ? T(i) : T(-1) for i in 1:N]
+        end
+
+        # With an array, only the accessed elements `a[i:i+k-1]` are bounds checked
+        len = 10
+        a = Float64.(1:len)
+        x = Vec(-1.0, -2.0, -3.0, -4.0)
+        loadib(a, i, n) = @inbounds vload_prefix(Vec{4,Float64}, a, i, n)
+        storeib!(a, i, n) = @inbounds vstore_prefix(x, a, i, n)
+        for i in -2:len+2, n in (typemin(Int), -1, 0, 1, 2, 3, 4, 5, typemax(Int))
+            k = clamp(n, 0, 4)
+            elts = i:(i + k - 1)
+            want = Vec(ntuple(l -> l <= k ? Float64(i + l - 1) : 0.0, 4))
+            if all(e -> 1 <= e <= len, elts)
+                stored = copy(a)
+                stored[elts] = [x[l] for l in 1:k]
+                @test vload_prefix(Vec{4,Float64}, a, i, n) === want
+                @test loadib(a, i, n) === want
+                b = copy(a)
+                @test vstore_prefix(x, b, i, n) === b
+                @test b == stored
+                b = copy(a)
+                storeib!(b, i, n)
+                @test b == stored
+            else
+                @test_throws BoundsError vload_prefix(Vec{4,Float64}, a, i, n)
+                @test_throws BoundsError vstore_prefix(x, copy(a), i, n)
+            end
+        end
+        v = view(a, 3:9)                # 7 elements
+        @test vload_prefix(Vec{4,Float64}, v, 6, 2) === Vec(8.0, 9.0, 0.0, 0.0)
+        @test_throws BoundsError vload_prefix(Vec{4,Float64}, v, 6, 3)
     end
 
     @testset "fastmath" begin
@@ -1136,6 +1242,75 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test e[VecRange{2}(1), 2] === Vec{2, UInt32}((0x0c0b0a0a, 0x100f0e0e))
         e[VecRange{2}(1), 2] = Vec{2, UInt32}((0x0a0a0b0c, 0x0e0e0f10))
         @test e[1:2, 2] == [0x0a0a0b0c, 0x0e0e0f10]
+    end
+
+    @testset "Masked accesses check only the active lanes" begin
+        # Try every mask at every position around both ends of an array. An access must
+        # succeed if and only if all the elements it accesses are in bounds.
+        len = 10
+        a = Float64.(1:len)
+        x = Vec(-1.0, -2.0, -3.0, -4.0)
+        inbounds(elts) = all(e -> 1 <= e <= len, elts)
+        throws_bounds(f) = try f(); false catch e; e isa BoundsError || rethrow(); true end
+        for bits in 0:15, i in -4:len+2
+            mask = Vec(ntuple(k -> (bits >> (k - 1)) & 1 == 1, 4))
+            lanes = filter(k -> mask[k], 1:4)
+            # vload, vstore and VecRange indexing access a[i+k-1] for the active lanes k
+            elts = i .+ lanes .- 1
+            want = Vec(ntuple(k -> mask[k] ? Float64(i + k - 1) : 0.0, 4))
+            stored = copy(a)
+            for (k, e) in zip(lanes, elts)
+                inbounds(elts) && (stored[e] = x[k])
+            end
+            r = VecRange{4}(i)
+            for (load, store) in ((() -> vload(Vec{4,Float64}, a, i, mask), b -> vstore(x, b, i, mask)),
+                                  (() -> a[r, mask], b -> (b[r, mask] = x)))
+                if inbounds(elts)
+                    @test load() === want
+                    b = copy(a); store(b); @test b == stored
+                else
+                    @test throws_bounds(load)
+                    @test throws_bounds(() -> store(copy(a)))
+                end
+            end
+            # vloadx and vstorec access a[i:i+count(mask)-1]
+            elts = i .+ (0:length(lanes)-1)
+            if inbounds(elts)
+                want = zeros(4); want[lanes] = a[elts]
+                @test vloadx(a, i, mask) === Vec(Tuple(want))
+                b = copy(a); vstorec(x, b, i, mask)
+                want = copy(a); want[elts] = [x[k] for k in lanes]
+                @test b == want
+            else
+                @test throws_bounds(() -> vloadx(a, i, mask))
+                @test throws_bounds(() -> vstorec(x, copy(a), i, mask))
+            end
+            # vgather, vscatter and Vec indexing access a[idx[k]] for the active lanes k
+            idx = Vec(i, i + 2, i + 1, i + 3)
+            elts = [idx[k] for k in lanes]
+            if inbounds(elts)
+                want = Vec(ntuple(k -> mask[k] ? Float64(idx[k]) : 0.0, 4))
+                @test vgather(a, idx, mask) === want
+                @test a[idx, mask] === want
+                b = copy(a); vscatter(x, b, idx, mask)
+                want = copy(a); want[elts] = [x[k] for k in lanes]
+                @test b == want
+                b = copy(a); b[idx, mask] = x
+                @test b == want
+            else
+                @test throws_bounds(() -> vgather(a, idx, mask))
+                @test throws_bounds(() -> a[idx, mask])
+                @test throws_bounds(() -> vscatter(x, copy(a), idx, mask))
+                @test throws_bounds(() -> (copy(a)[idx, mask] = x))
+            end
+        end
+        # The other indices of a multi-dimensional array are still checked
+        M = reshape(Float64.(1:20), 10, 2)
+        mask = Vec(true, true, false, false)
+        @test M[VecRange{4}(9), 2, mask] === Vec(19.0, 20.0, 0.0, 0.0)
+        @test throws_bounds(() -> M[VecRange{4}(9), 3, mask])
+        @test throws_bounds(() -> M[VecRange{4}(9), 3, zero(mask)])
+        @test throws_bounds(() -> M[Vec(9, 10, 11, 12), 3, mask])
     end
 
     @testset "Bool indices are rejected" begin
