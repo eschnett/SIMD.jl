@@ -517,6 +517,39 @@ end
     @inline Base.ifelse(v::Vec{N, Bool}, v1, v2) where {N} = vifelse(v, v1, v2)
 end
 
+# Comparing tuples that contain `Vec`s (#115)
+#
+# `==` for `Vec`s returns a `Vec{N,Bool}`. Base's `==` for short tuples
+# (`Base._eq`) treats every result other than `false` or `missing` as `true`,
+# so that `(Vec(1, 2),) == (Vec(3, 4),)` would be `true`. Arrays and long
+# tuples throw a `TypeError` instead. These methods make short tuples behave
+# the same way. They are called for each element in turn, so a `Vec` in any
+# position is handled.
+const _VecTuple = Tuple{Vec, Vararg{Any}}
+# Base uses a loop instead of recursion for tuples with at least 32 elements
+# (16 elements in Julia 1.6); that loop already throws a `TypeError`
+const _LongTuple = VERSION >= v"1.7" ? Base.Any32 : Base.Any16
+const _LongVecTuple = Tuple{Vec, ntuple(_ -> Any, VERSION >= v"1.7" ? 31 : 15)..., Vararg{Any}}
+@inline function _eq_vec(t1::Tuple, t2::Tuple)
+    eq = t1[1] == t2[1]
+    ismissing(eq) && return Base._eq_missing(Base.tail(t1), Base.tail(t2))
+    eq || return false          # throws a TypeError if `eq` is not a `Bool`
+    return Base._eq(Base.tail(t1), Base.tail(t2))
+end
+@inline function _eq_missing_vec(t1::Tuple, t2::Tuple)
+    eq = t1[1] == t2[1]
+    ismissing(eq) || eq || return false
+    return Base._eq_missing(Base.tail(t1), Base.tail(t2))
+end
+for (T1, T2) in [(_VecTuple, Tuple), (Tuple, _VecTuple), (_VecTuple, _VecTuple)]
+    @eval Base._eq(t1::$T1, t2::$T2) = _eq_vec(t1, t2)
+    @eval Base._eq_missing(t1::$T1, t2::$T2) = _eq_missing_vec(t1, t2)
+end
+# Resolve ambiguities with Base's method for long tuples
+for (T1, T2) in [(_LongVecTuple, _LongTuple), (_LongTuple, _LongVecTuple), (_LongVecTuple, _LongVecTuple)]
+    @eval Base._eq(t1::$T1, t2::$T2) = invoke(Base._eq, Tuple{_LongTuple, _LongTuple}, t1, t2)
+end
+
 # fma, muladd and vectorization of these
 for (op, llvmop) in [(:fma, Intrinsics.fma), (:muladd, Intrinsics.fmuladd)]
     @eval begin

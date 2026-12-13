@@ -499,6 +499,33 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         @test [V4F64(v4f64), 1][2] === V4F64(1)
     end
 
+    @testset "Comparing tuples of Vecs" begin
+        # `==` for Vecs returns a Vec{N,Bool}, so comparing collections of
+        # Vecs throws a TypeError, for tuples as for arrays (#115)
+        v = V8I32(v8i32)
+        w = v + 1
+        @test_throws TypeError [v, w] == [w, v]
+        for (t1, t2) in [((v,), (w,)), ((v,), (v,)), ((v, w), (w, v)),
+                         ((1, v), (1, w)), ((v, 1), (w, 2)), ((1,), (v,)), ((v,), (1,)),
+                         ((missing, v), (1, w)),
+                         ((ntuple(identity, 31)..., v), (ntuple(identity, 31)..., w)),
+                         ((v, ntuple(identity, 31)...), (w, ntuple(identity, 31)...)),
+                         (ntuple(_ -> v, 40), ntuple(_ -> w, 40))]
+            @test_throws TypeError t1 == t2
+            @test_throws TypeError t1 != t2
+        end
+        @test_throws TypeError (a=v,) == (a=w,)
+        # An earlier element that differs decides before the Vecs are compared
+        @test ((1, v) == (2, w)) === false
+        # Tuples without Vecs are not affected
+        @test ((1, 2.0, "a") == (1, 2.0, "a")) === true
+        @test ((1, 2) == (1, 3)) === false
+        @test ((1, missing) == (1, 2)) === missing
+        @test ((missing, 1) == (2, 1)) === missing
+        @test ((missing, 1) == (2, 3)) === false
+        @test (ntuple(identity, 40) == ntuple(identity, 40)) === true
+    end
+
     @testset "Reduction operations" begin
 
         for op in (maximum, minimum, sum, prod)
