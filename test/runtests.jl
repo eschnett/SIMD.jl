@@ -321,12 +321,14 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
             # Exponents known only at run time, including ones that do not fit
             # into the `Int32` that `llvm.powi` takes
             for p in (Int64(4), UInt64(5), Int8(-3), Int64(2)^40 + 1, -Int64(2)^40,
-                      UInt32(3_000_000_001), typemax(Int64))
+                      UInt32(3_000_000_001))
                 @test isapprox(Tuple(w^p), wt .^ p)
             end
-            # Base's scalar `x^typemin(Int)` is wrong in some Julia versions
+            # Base's scalar `x^typemin(Int)` (before Julia 1.12) and
+            # `x^typemax(Int)` (before Julia 1.8) are wrong
             @test Tuple(Base.literal_pow(^, w, Val(typemin(Int)))) === (0.0, Inf, 0.0, 0.0)
             @test Tuple(w^typemin(Int64)) === (0.0, Inf, 0.0, 0.0)
+            @test Tuple(w^typemax(Int64)) === (Inf, -0.0, Inf, -Inf)
         end
         let v = Vec{4,Float32}(1.5f0)
             @test v^Int64(3) === Vec{4,Float32}(1.5f0^3)
