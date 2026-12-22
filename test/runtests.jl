@@ -895,6 +895,24 @@ llvm_ir(f, args) = sprint(code_llvm, f, Base.typesof(args...))
         if is_checking_bounds
             @test_throws BoundsError a[Vec{4,Int32}((1, 2, 3, 9))]
         end
+
+        # The byte offsets do not fit into the index type
+        X = reshape(collect(1.0:200.0), 100, 2)
+        for I in (Int8, Int16, Int32, UInt8, UInt16, UInt32)
+            idx = Vec{4,I}((1, 16, 33, 100))
+            @test X[idx, 2] === Vec((101.0, 116.0, 133.0, 200.0))
+            @test vgather(X, idx) === Vec((1.0, 16.0, 33.0, 100.0))
+            Y = zeros(100, 2)
+            Y[idx, 2] = Vec((1.0, 2.0, 3.0, 4.0))
+            @test Y[[1, 16, 33, 100], 2] == 1:4
+            @test count(!iszero, Y) == 4
+        end
+
+        # The element size must be part of the `getelementptr`, and not multiplied separately.
+        # Otherwise, LLVM does not use gather instructions with 32-bit indices.
+        ir = llvm_ir(SIMD._get_vec_pointers, (p, Vec{4,Int32}((1, 2, 3, 4))))
+        @test occursin(r"getelementptr (inbounds )?double", ir)
+        @test !occursin(r"\b(shl|mul)\b", ir)
     end
 
     @testset "Vectors of pointers" begin
