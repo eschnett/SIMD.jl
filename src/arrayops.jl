@@ -274,8 +274,16 @@ function valloc(f, ::Type{T}, N::Int, sz::Int) where T
     mem
 end
 
-@inline function _get_vec_pointers(a, idx::Vec{N, <:Integer}) where {N}
-    ptrs = pointer(a) + (convert(Vec{N, Int}, idx) - 1) * sizeof(eltype(a))
+# Pointers to the elements `idx` (starting at 1) of an array whose first element is at `ptr`.
+# The indices are widened to `Int` first, so that the offsets cannot overflow.
+# For `Ptr`, use `getelementptr` to allow gather instructions with 32-bit indices
+# (e.g. `vgatherdpd` on x86).
+@inline function _get_vec_pointers(ptr::Ptr{T}, idx::Vec{N, <:Integer}) where {N, T}
+    Vec(Intrinsics.getelementptr(ptr, (convert(Vec{N, Int}, idx) - 1).data))
+end
+
+@inline function _get_vec_pointers(ptr::LLVMPtr{T}, idx::Vec{N, <:Integer}) where {N, T}
+    ptr + (convert(Vec{N, Int}, idx) - 1) * sizeof(T)
 end
 
 # Have to be careful with optional arguments and @boundscheck,
@@ -292,7 +300,7 @@ end
                                      ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
-        ptrs = _get_vec_pointers(a, idx)
+        ptrs = _get_vec_pointers(pointer(a), idx)
         return vgather(ptrs, mask, Val(Aligned))
     end
 end
@@ -316,7 +324,7 @@ end
                                       ::Val{Aligned}=Val(false)) where {N, T<:BScalarTypes, Aligned}
     @boundscheck _checkbounds_lanes(a, idx, mask)
     GC.@preserve a begin
-        ptrs = _get_vec_pointers(a, idx)
+        ptrs = _get_vec_pointers(pointer(a), idx)
         vscatter(x, ptrs, mask, Val(Aligned))
     end
     return
@@ -453,7 +461,7 @@ Base.@propagate_inbounds function Base.getindex(
         arr::ContiguousArray{T}, idx::Vec{N,<:Integer},
         args::Vararg{Union{Integer,Vec{N,Bool}}}) where {N,T}
     I, mask = _preprocessindices(arr, idx, args)
-    ptrs = _pointer(arr, 1, I) - sizeof(T) + sizeof(T) * idx
+    ptrs = _get_vec_pointers(_pointer(arr, 1, I), idx)
     return vgather(ptrs, mask)
 end
 
@@ -461,7 +469,7 @@ Base.@propagate_inbounds function Base.setindex!(
         arr::ContiguousArray{T}, v::Vec{N,T}, idx::Vec{N,<:Integer},
         args::Vararg{Union{Integer,Vec{N,Bool}}}) where {N,T}
     I, mask = _preprocessindices(arr, idx, args)
-    ptrs = _pointer(arr, 1, I) - sizeof(T) + sizeof(T) * idx
+    ptrs = _get_vec_pointers(_pointer(arr, 1, I), idx)
     vscatter(v, ptrs, mask)
     return arr
 end
@@ -471,4 +479,3 @@ Base.@propagate_inbounds function Base.setindex!(
         args::Vararg{Union{Integer,Vec{N,Bool}}}) where {N,T}
     return Base.setindex!(arr, Vec{N,T}(s), idx, args...)
 end
-

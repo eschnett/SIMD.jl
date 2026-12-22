@@ -39,12 +39,15 @@ const d = Dict{Type, String}(
 end
 # Add the Ptr translations
 # Julia <=1.11 (LLVM <=16) passes `Ptr{T}` as `i64`, Julia >=1.12 (LLVM >=17) passes them as `ptr`.
-# Use `argtoptr` e.g. as `%ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(llvm_type(T))>*`
+# Use `argtoptr` e.g. as `%ptr = $argtoptr $(d[Ptr]) %0 to <$N x $(llvm_type(T))>*`,
+# and `ptrtoarg` for the opposite direction, to return pointers.
 @static if VERSION >= v"1.12-DEV"
     const argtoptr = "bitcast"
+    const ptrtoarg = "bitcast"
     d[Ptr] = "ptr"
 else
     const argtoptr = "inttoptr"
+    const ptrtoarg = "ptrtoint"
     d[Ptr] = d[Int]
 end
 
@@ -1256,6 +1259,29 @@ end
     return :(
         $(Expr(:meta, :inline));
         Base.llvmcall($s, LVec{N, LLVMPtr{T, AS}}, Tuple{LVec{N, LLVMPtr{T, AS}}, LVec{N, I}}, ptr, i)
+    )
+end
+
+#################
+# getelementptr #
+#################
+
+# Pointers to the elements `i` (starting at 0) of an array of `T` starting at `ptr`.
+# In contrast to `add_ptr`, the offsets are in elements and not in bytes. LLVM can then use
+# the scaled addressing of gather instructions, and 32-bit indices if `i` was extended
+# from 32 bits.
+# The conversions in the first and third line are only needed for Julia <=1.11, where `Ptr`
+# is passed as an integer (see `argtoptr` above). For Julia >=1.12, they do nothing.
+@generated function getelementptr(ptr::Ptr{T}, i::LVec{N, I}) where {T, N, I <: IntegerTypes}
+    s = """
+    %ptr = $argtoptr $(d[Ptr]) %0 to $(llvm_type(T))*
+    %ptrs = getelementptr $(llvm_type(T)), $(llvm_type(T))* %ptr, <$(N) x $(llvm_type(I))> %1
+    %res = $ptrtoarg <$(N) x $(llvm_type(T))*> %ptrs to <$(N) x $(d[Ptr])>
+    ret <$(N) x $(d[Ptr])> %res
+    """
+    return :(
+        $(Expr(:meta, :inline));
+        Base.llvmcall($s, LVec{N, Ptr{T}}, Tuple{Ptr{T}, LVec{N, I}}, ptr, i)
     )
 end
 
